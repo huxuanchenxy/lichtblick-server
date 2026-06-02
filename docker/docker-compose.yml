@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  # Flask后端
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: annotation-server
+    container_name: flask-backend
+    restart: unless-stopped
+    environment:
+      - FLASK_ENV=production
+      - TZ=Asia/Shanghai
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./server:/app
+      - ./logs:/app/logs
+    networks:
+      - app-network
+
+  # Nginx前端
+  nginx:
+    build:
+      context: .
+      dockerfile: Dockerfile.nginx
+    image: annotation-web
+    container_name: nginx-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/nginx.conf:ro
+    networks:
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge

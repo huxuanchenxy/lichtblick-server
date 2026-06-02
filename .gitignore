@@ -216,3 +216,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+download/
+docker/server/
+docker/web/
+docker/logs/
+files/

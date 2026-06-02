@@ -1,22 +1,38 @@
 import os
 import logging
-from flask import Flask
+from flask import Flask, send_from_directory, send_file
 from flask_cors import CORS
+from pathlib import Path
 
 from app.db import db
 from app.commands import init_command
 from app.views import bp_annotation
 from app.views import bp_other
+from app.views import bp_convert
+
+def setup_logging():
+    """配置日志：同时输出到文件和终端"""
+    log_dir = "logs"
+    if not os.path.exists(log_dir):
+        os.makedirs(log_dir)
+    file_path = f"{log_dir}/app.log"
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.FileHandler(file_path, encoding='utf-8'),
+            logging.StreamHandler()
+        ]
+    )
 
 def create_app(initdb=False):
     app = Flask(__name__, instance_relative_config=True)
-    # app.config.from_pyfile('application.cfg')
-    app.config.setdefault('LOGLEVEL', 'INFO')  # 如果不存在则设置默认值
-    logging.basicConfig(format='%(asctime)s - %(levelname)s: %(message)s',
-                        level=app.config["LOGLEVEL"])
 
-    app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.34.9:4001/lowcode_copy"
-    CORS(app)
+    setup_logging()
+    # app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.34.9:4001/lowcode_copy"
+    app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.33.94:4001/lowcode_copy"
+    # CORS(app)
+    CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length'])
     
     # CORS 配置
 #     CORS(app, 
@@ -24,7 +40,20 @@ def create_app(initdb=False):
 #          methods=['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
 #          allow_headers=['Content-Type', 'Authorization', 'api-version'],
 #          supports_credentials=True)
-     
+    BASE_DIR = Path(__file__).resolve().parent.parent  # 项目根目录
+    
+    @app.route('/files/<path:filename>')
+    def static_file(filename):
+        response = send_from_directory(BASE_DIR / "./files", filename, conditional=True)
+        # response.headers['Accept-Ranges'] = 'bytes'
+        if 'Access-Control-Expose-Headers' not in response.headers:
+            response.headers['Access-Control-Expose-Headers'] = 'Accept-Ranges, Content-Range, Content-Length'
+        else:
+            current = response.headers['Access-Control-Expose-Headers']
+            if 'Accept-Ranges' not in current:
+                response.headers['Access-Control-Expose-Headers'] = f"{current}, Accept-Ranges"
+        return response
+        # return send_file(filename)
     
     # 初始化数据库
     db.init_app(app)
@@ -32,9 +61,8 @@ def create_app(initdb=False):
     # 初始化命令
     init_command(app)
 
-    
-    
     app.register_blueprint(bp_annotation)
     app.register_blueprint(bp_other)
+    app.register_blueprint(bp_convert)
 
     return app

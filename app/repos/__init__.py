@@ -1,2 +1,2 @@
-from .annonation_repo import AnnonationRepo
+from .annonation_repo import AnnonationRepo, AnnonationRepoNew
 from .other_repo import OtherRepo

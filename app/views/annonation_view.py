@@ -1,56 +1,28 @@
 import json
 import logging
 import time
-import threading
+from datetime import datetime
+import uuid
 
 from flask import request
 from flask import Blueprint
-from functools import wraps
 from sqlalchemy.inspection import inspect
 
-from app.models import Annonation
-from app.repos import AnnonationRepo
+from app.models import AnnonationNew
+from app.repos import AnnonationRepoNew
+
+from .utils import parse_params, models_to_json, model_to_dict, create_annotation_json
 
 bp = Blueprint('annonation', __name__, url_prefix='/annonation')
 
-repo = AnnonationRepo()
+repo = AnnonationRepoNew()
 
-def model_to_dict(obj):
-    """将 SQLAlchemy 对象转换为字典"""
-    return {c.key: getattr(obj, c.key) for c in inspect(obj).mapper.column_attrs}
-
-def models_to_json(model_list):
-    """模型列表转JSON字符串"""
-    if not model_list:
-        return '[]'
-    
-    dict_list = [model_to_dict(model) for model in model_list]
-    return dict_list
-
-def parse_params(func):
-    """装饰器：自动合并 GET 和 POST 参数到 request.params"""
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        params = {}
-        
-        # 合并 GET 参数
-        params.update(request.args.to_dict())
-        
-        # 合并 POST 参数
-        if request.method == 'POST':
-            if request.is_json:
-                params.update(request.json or {})
-            else:
-                params.update(request.form.to_dict())
-        
-        request.params = params
-        return func(*args, **kwargs)
-    return wrapper
 
 @bp.route('/get', methods=['GET', "POST"])
 @parse_params
 def get():
     fileid = request.params.get('fileid', '')
+    data = None
     code = 1
     message = ""
     try:
@@ -65,20 +37,43 @@ def get():
         "message": message
     }
 
+@bp.route('/get_json', methods=['GET', "POST"])
+@parse_params
+def get_json():
+    fileid = request.params.get('fileid', '')
+    code = 1
+    message = ""
+    try:
+        json_data = create_annotation_json(fileid)
+        code = 0
+    except Exception as e:
+        message = str(e)
+    
+    return {
+        "code": code,
+        "data": json_data,
+        "message": message
+    }
+
 @bp.route('/add', methods=['GET', "POST"])
 @parse_params
 def addAnnonation():
-    data = Annonation()
+    data = AnnonationNew()
     data.fileid = request.params.get('fileid', '')
     data.starttime = request.params.get('starttime', '')
     data.endtime = request.params.get('endtime', '')
     data.skill = request.params.get('skill', '')
-    data.objecta = request.params.get('objecta', '')
-    data.objectb = request.params.get('objectb', '')
+    data.objecta = request.params.get('objecta', None)
+    data.objectb = request.params.get('objectb', None)
     data.description = request.params.get('description', '')
     data.description_zh = request.params.get('description_zh', '')
-    data.attempts = request.params.get('attempts', '')
-    data.username = request.params.get('username', '')
+    # data.attempts = request.params.get('attempts', '')
+    # data.username = request.params.get('username', '')
+    guid = uuid.uuid4().hex
+    data.shujubiaozhuId = f"0001015-{guid}"
+    data.createdOn = datetime.now()
+    data.createdBy = request.params.get('username', '')
+    # breakpoint()
 
     code = 1
     message = ""
@@ -98,6 +93,7 @@ def addAnnonation():
 @parse_params
 def update():
     id = request.params.get('id', '')
+    
     data = {
         "fileid": request.params.get('fileid', ''),
         "starttime": request.params.get('starttime', ''),
@@ -107,8 +103,8 @@ def update():
         "objectb": request.params.get('objectb', ''),
         "description": request.params.get('description', ''),
         "description_zh": request.params.get('description_zh', ''),
-        "attempts": request.params.get('attempts', ''),
-        "username": request.params.get('username', '')
+        "modifiedOn": datetime.now(),
+        "modifiedBy": request.params.get('username', '')
     }
     
     code = 1
