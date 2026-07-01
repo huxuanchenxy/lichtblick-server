@@ -20,6 +20,30 @@ class OtherRepo:
     def get_Skills(self):
         data = db.session.query(Skill).filter(Skill.isDeleted == 0).all()
         return data
+
+    def get_Steps(self, taskId):
+        sql_state_fields = text("""
+            select a.c_renwumingcheng, b.c_caijidongzuo, d.caijibuzhouId, d.c_buzhoumiaoshu from t_caijirenwu a
+	            JOIN t_caijidongzuo b on a.c_caijidongzuo = b.caijidongzuoId
+                JOIN t_reference_list_map c on a.c_caijidongzuo = c.objectId
+                JOIN t_caijibuzhou d on c.toId = d.caijibuzhouId
+	            WHERE caijirenwuId = :taskId;
+        """)
+        data = db.session.execute(sql_state_fields, 
+                             {"taskId": taskId}).fetchall()
+        return data
+    
+    def get_task_of_episode(self, fileId):
+        sql_state_fields = text("""
+            SELECT a.c_suoshurenwu, a.c_suoshushebei, c.caijidongzuoId, c.c_caijidongzuo
+                FROM t_datalist a 
+                JOIN t_caijirenwu b on b.caijirenwuId = a.c_suoshurenwu
+                JOIN t_caijidongzuo c on c.caijidongzuoId = b.c_caijidongzuo
+                WHERE a.datalistId = :fileId;
+        """)
+        data = db.session.execute(sql_state_fields, 
+                             {"fileId": fileId}).first()
+        return data
     
     def get_device_config(self, id):
         config = {
@@ -92,6 +116,71 @@ class OtherRepo:
                 })
         return config
     
+    def get_tasks_pending(self):
+        # sql = text("""
+        #     SELECT a.shujuchulirenwuId, a.c_wenjianid, b.c_fileLocationMinio, a.c_renwuleixing, a.c_renwuzhuangtai, c.c_jiqirenshebei
+        #     FROM t_shujuchulirenwu a 
+        #         join t_datalist b on a.c_wenjianid = b.datalistId 
+        #         join t_caijirenwu c on a.c_wenjianid = c.c_caijishuju
+        #     WHERE a.c_renwuzhuangtai = 1 and a.isDeleted = 0 order by a.createdOn
+        # """)
+        sql = text("""
+            WITH ranked_data AS (
+                SELECT a.shujuchulirenwuId, 
+                    a.c_wenjianid, 
+                    b.c_fileLocationMinio, 
+                    a.c_renwuleixing, 
+                    a.c_renwuzhuangtai, 
+                    c.mdCaijirenwuId,
+                    a.createdOn,
+                    d.c_jiqirenshebei,
+                    ROW_NUMBER() OVER (PARTITION BY a.shujuchulirenwuId ORDER BY a.createdOn DESC) AS rn
+                FROM t_shujuchulirenwu a 
+                JOIN t_datalist b ON a.c_wenjianid = b.datalistId 
+                JOIN t_renwuguanlicongbiao c ON c.c_caijishuju = a.c_wenjianid
+                JOIN t_caijirenwu d on d.caijirenwuId = c.mdCaijirenwuId
+                WHERE a.c_renwuzhuangtai = 1 
+                AND a.isDeleted = 0
+            )
+            SELECT shujuchulirenwuId, 
+                c_wenjianid, 
+                c_fileLocationMinio, 
+                c_renwuleixing, 
+                c_renwuzhuangtai, 
+                c_jiqirenshebei
+            FROM ranked_data
+            WHERE rn = 1
+            ORDER BY createdOn;
+        """)
+
+        list = db.session.execute(sql).fetchall()
+        return list
+    
+    def get_tasks_running(self):
+        # list = db.session.query(DataProcessTask).filter(
+        #     DataProcessTask.c_renwuzhuangtai.in_([1, 2]), 
+        #     DataProcessTask.isDeleted == 0
+        # ).all()
+        list = db.session.query(DataProcessTask).filter_by(c_renwuzhuangtai=2, isDeleted=0).all()
+        return list
+    
+    def get_converted_by_fileIds(self, fileIds):
+        sql = text("""
+            WITH ranked_data AS (
+                SELECT *,
+                    ROW_NUMBER() OVER (PARTITION BY mdDatalistId ORDER BY createdBy DESC) AS rn
+                FROM t_zhuanhuanliebiao
+                WHERE isDeleted=0 AND mdDatalistId IN :fileIds
+            )
+            SELECT mdDatalistId, c_wenjianweizhi, createdOn
+            FROM ranked_data
+            WHERE rn = 1;
+        """)
+        list = db.session.execute(sql, {"fileIds": tuple(fileIds)}).fetchall()
+        return list
+
+        
+
     def update_task_status(self, taskid, status):
         task = db.session.query(DataProcessTask).filter_by(shujuchulirenwuId=taskid, isDeleted=0).first()
         if task:

@@ -36,6 +36,8 @@ class AnnonationNew(Base):
     objectb: Mapped[int] = mapped_column(SmallInteger, name="c_caozuomubiao")
     description: Mapped[str] = mapped_column(String(50), name="c_miaoshuen")
     description_zh: Mapped[str] = mapped_column(String(50), name="c_miaoshuzh")
+    quality: Mapped[str] = mapped_column(SmallInteger, name="c_jianchazhuangtai")
+    stepId: Mapped[str] = mapped_column(SmallInteger, name="c_caijibuzhouid")
     # attempts: Mapped[str] = mapped_column(String(50))
     # username: Mapped[str] = mapped_column(String(50))
     

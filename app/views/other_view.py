@@ -66,3 +66,30 @@ def getSkills():
         "data": models_to_json(data),
         "message": message
     }
+
+@bp.route('/get_steps', methods=['GET'])
+def getSteps():
+    data = None
+    code = 1
+    message = ""
+    try:
+        taskId = request.args.get('taskId')
+        data = repo.get_Steps(taskId)
+        v_data = []
+        for item in data:
+            c_renwumingcheng, c_caijidongzuo, caijibuzhouId, c_buzhoumiaoshu = item
+            v_data.append({
+                "c_renwumingcheng": c_renwumingcheng,
+                "c_caijidongzuo": c_caijidongzuo,
+                "caijibuzhouId": caijibuzhouId,
+                "c_buzhoumiaoshu": c_buzhoumiaoshu,
+            })
+        code = 0
+    except Exception as e:
+        message = str(e)
+    
+    return {
+        "code": code,
+        "data": v_data,
+        "message": message
+    }

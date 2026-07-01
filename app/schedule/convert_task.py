@@ -1,0 +1,72 @@
+import threading
+import schedule
+import time
+import logging
+import json
+from urllib.parse import urlparse
+
+from app.repos import OtherRepo
+from app.views.converter.mcap_converter import mcap_convert
+
+repoOther = OtherRepo()
+
+def parse_minio_url(url):
+    """
+    从 MinIO 的 URL 中解析出桶名和对象名。
+    """
+    parsed = urlparse(url)
+    # 去除开头的 '/'
+    path = parsed.path.lstrip('/')
+    
+    # 按 '/' 分割路径
+    parts = path.split('/')
+    
+    if not parts:
+        return None, None
+    
+    # 第一个部分就是桶名
+    bucket_name = parts[0]
+    # 剩余部分重新组合成对象名
+    object_name = '/'.join(parts[1:]) if len(parts) > 1 else ''
+    
+    return bucket_name, object_name
+
+def run_convert_task():
+    tasks_running = repoOther.get_tasks_running()
+    num = len(tasks_running)
+    if num > 1:
+        logging.info(f"有{num}个转换任务正在运行。。。")
+        return
+    tasks_pendding = repoOther.get_tasks_pending()
+    tasks = tasks_pendding[:3]
+    for task in tasks:
+        taskid, fileid, c_fileLocationMinio, tasktype, c_renwuzhuangtai, deviceid = task
+        url = json.loads(c_fileLocationMinio)[0]['url']
+        bucket_name , object_name = parse_minio_url(url)
+        params = {
+            "fileid": fileid,
+            "userid": '',
+            "taskid": taskid,
+            "deviceid": deviceid,
+            "bucket_name": bucket_name,
+            "object_name": object_name,
+            "tasktype": tasktype
+        }
+        mcap_convert(params)
+    
+
+def run(app):
+    
+    # schedule.every(1).minutes.do(run_convert_task)
+    schedule.every(100000).seconds.do(run_convert_task)
+    logging.info(f"定时任务已启动, 每分钟运行一次转换任务")
+    while True:
+        with app.app_context():
+            schedule.run_pending()
+        time.sleep(1)
+
+def start_schedule(app):
+    t1 = threading.Thread(target=run, args=(app,))
+    t1.start()
+    
+

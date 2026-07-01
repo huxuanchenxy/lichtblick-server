@@ -3,12 +3,12 @@ import logging
 from flask import Flask, send_from_directory, send_file
 from flask_cors import CORS
 from pathlib import Path
-
 from app.db import db
 from app.commands import init_command
 from app.views import bp_annotation
 from app.views import bp_other
 from app.views import bp_convert
+from app.schedule.convert_task import start_schedule
 
 def setup_logging():
     """配置日志：同时输出到文件和终端"""
@@ -31,6 +31,11 @@ def create_app(initdb=False):
     setup_logging()
     # app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.34.9:4001/lowcode_copy"
     app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.33.94:4001/lowcode_copy"
+    app.config['MINIO_URL'] = '10.89.33.94:4002'  # 服务端地址
+    app.config['MINIO_ACCESS_KEY'] = 'minioadmin' # 你的 Access Key
+    app.config['MINIO_SECRET_KEY'] = 'minioadmin' # 你的 Secret Key
+    app.config['MINIO_SECURE_CONNECTION'] = False # 是否使用HTTPS
+    
     # CORS(app)
     CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length'])
     
@@ -60,6 +65,11 @@ def create_app(initdb=False):
     
     # 初始化命令
     init_command(app)
+    # 初始化minio
+    from app.extensions import init_minio
+    init_minio(app)
+    # 启动定时任务
+    start_schedule(app)
 
     app.register_blueprint(bp_annotation)
     app.register_blueprint(bp_other)

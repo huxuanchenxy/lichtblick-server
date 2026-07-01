@@ -76,7 +76,6 @@ class McapToLeRobot:
         with open(self.mcap_path, "rb") as f:
             reader = make_reader(f, decoder_factories=[DecoderFactory()])
             topic_data = {}
-            breakpoint()
             for schema, channel, message, ros_msg in reader.iter_decoded_messages():
                 # print(f"{channel.topic} {schema.name} [{message.log_time}]: {ros_msg}")
                 topic_name = channel.topic
@@ -650,6 +649,7 @@ class McapToLeRobot:
         """执行完整的转换流程"""
         # 1. 读取 MCAP 文件
         topic_data = self.read_mcap_file()
+        breakpoint()
         topic_data = {k: v for k, v in topic_data.items() if len(v) >= 30}
 
         aligned_frames = self.align_timestamps(topic_data)
@@ -662,7 +662,7 @@ class McapToLeRobot:
         
         total = len(episodes)
         print(f"共 {total} 个 episodes")  
-        breakpoint()
+        
         # 4. 处理每个 episode
         for idx, episode in enumerate(episodes):
             episode_frames = episode['frames']
@@ -744,34 +744,45 @@ def create_robot_config():
     return config
 
 def main():
-    episodes = []
-    with open('data.json', 'r', encoding='utf-8') as f:
-        loaded_data = json.load(f)
-        for task in loaded_data["subtasks"]:
-            description = task["description"]
-            starttime = task["start_timestamp"]
-            endtime = task["end_timestamp"]
-            if starttime and endtime:
-                starttime = float(starttime)
-                endtime = float(endtime)
-                episodes.append({
-                    "description": description,
-                    "starttime": starttime,
-                    "endtime": endtime,
-                    "frames": []
-                })
+    # episodes = []
+    # with open('data.json', 'r', encoding='utf-8') as f:
+    #     loaded_data = json.load(f)
+    #     for task in loaded_data["subtasks"]:
+    #         description = task["description"]
+    #         starttime = task["start_timestamp"]
+    #         endtime = task["end_timestamp"]
+    #         if starttime and endtime:
+    #             starttime = float(starttime)
+    #             endtime = float(endtime)
+    #             episodes.append({
+    #                 "description": description,
+    #                 "starttime": starttime,
+    #                 "endtime": endtime,
+    #                 "frames": []
+    #             })
 
     # 配置
-    mcap_file = "20250311_Touch_Plug_01.mcap"
+    # mcap_file = "files/mcap_101.mcap"
+    mcap_file = "files/mcap_0.mcap"
     output_dir = "lerobot_dataset"
     
     # 创建机器人配置
     config = create_robot_config()
-    config["episodes"] = episodes
+    # config["episodes"] = episodes
     
     # 执行转换
     converter = McapToLeRobot(mcap_file, output_dir, config)
     converter.convert()
 
+from mcap_ros2idl_support import Ros2DecodeFactory
 if __name__ == "__main__":
-    main()
+    breakpoint()
+    mcap_file = "files/mcap_101.mcap"
+    with open(mcap_file, "rb") as f:
+        reader = make_reader(f, decoder_factories=[Ros2DecodeFactory()])
+        # 使用iter_decoded_messages()获取已解码的消息
+        for schema, channel, message, decoded_msg in reader.iter_decoded_messages():
+            # decoded_msg 已经是一个Python字典或对象，包含了消息的具体字段
+            print(f"Topic: {channel.topic}")
+            print(f"Decoded Message: {decoded_msg}")
+    # main()

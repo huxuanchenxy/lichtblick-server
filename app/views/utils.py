@@ -3,6 +3,7 @@ import json
 from flask import request
 from functools import wraps
 from sqlalchemy.inspection import inspect
+from urllib.parse import urlparse
 
 import logging
 from app.repos import AnnonationRepoNew
@@ -44,9 +45,14 @@ def models_to_json(model_list):
 
 def create_annotation_json(fileid):
     data = repoAnno.get_by_fileid(fileid)
-    subtasks = []
+    task = repoOther.get_task_of_episode(fileid)
+    task_desc = ""
+    if task is not None:
+        task_desc = task[-1];
+    
+    marks = []
     for item in data:
-        subtasks.append({
+        marks.append({
             "skill": item.skill,
             "objecta": item.objecta,
             "objectb": item.objectb,
@@ -59,7 +65,8 @@ def create_annotation_json(fileid):
     json_data = {
         "robot_name": "",
         "robot_company": "",
-        "subtasks": subtasks
+        "task": task_desc,
+        "marks": marks
     }
     return json_data
 
@@ -113,3 +120,24 @@ def create_robot_config(deviceid):
         config = get_default_config()
     
     return config
+
+def parse_minio_url(url):
+    """
+    从 MinIO 的 URL 中解析出桶名和对象名。
+    """
+    parsed = urlparse(url)
+    # 去除开头的 '/'
+    path = parsed.path.lstrip('/')
+    
+    # 按 '/' 分割路径
+    parts = path.split('/')
+    
+    if not parts:
+        return None, None
+    
+    # 第一个部分就是桶名
+    bucket_name = parts[0]
+    # 剩余部分重新组合成对象名
+    object_name = '/'.join(parts[1:]) if len(parts) > 1 else ''
+    
+    return bucket_name, object_name

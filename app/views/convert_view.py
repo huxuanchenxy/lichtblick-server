@@ -7,13 +7,63 @@ from flask import request
 from flask import Blueprint
 from flask import current_app
 
-from app.repos import AnnonationRepoNew
-from .utils import parse_params, create_annotation_json
+from app.repos import AnnonationRepoNew, OtherRepo
+
+from .utils import parse_params, parse_minio_url
 from .converter.mcap_converter import mcap_convert
+from app.schedule.convert_task import run_convert_task
+from .converter.lerobot_merge import merge_lerobot
 
 bp = Blueprint('convert', __name__, url_prefix='/convert')
 
 repo = AnnonationRepoNew()
+otherRepo = OtherRepo()
+
+@bp.route('/start', methods=['GET'])
+def start_task():
+    code = 1
+    message = ""
+    try:
+        app = current_app._get_current_object()
+        t1 = threading.Thread(target=_run_convert_task, args=(app, ))
+        t1.start()
+        code = 0
+    except Exception as e:
+        message = str(e)
+
+    return {
+        "code": code,
+        "message": message
+    }
+
+@bp.route('/merge', methods=['GET'])
+def start_merge():
+    code = 1
+    message = ""
+    try:
+        fileIds = ['0001003-d20128c03b9b4f3cbe462c5f1361c50d', '0001003-d56bf5ee056746d48d8f77e55a445c3d']
+        list = otherRepo.get_converted_by_fileIds(fileIds)
+        
+        files = []
+        for item in list:
+            mdDatalistId, c_wenjianweizhi, createdOn = item
+            url = json.loads(c_wenjianweizhi)[0]['url']
+            bucket_name , object_name = parse_minio_url(url)
+            files.append((bucket_name , object_name))
+        params = {
+            "files": files
+        }
+        app = current_app._get_current_object()
+        t1 = threading.Thread(target=_run_lerobot_merge, args=(app, params))
+        t1.start()
+        code = 0
+    except Exception as e:
+        message = str(e)
+
+    return {
+        "code": code,
+        "message": message
+    }
 
 @bp.route('/lerobot', methods=['GET', "POST"])
 @parse_params
@@ -54,6 +104,14 @@ def lerobot():
         "code": code,
         "message": message
     }
+
+def _run_lerobot_merge(app, params):
+    with app.app_context():
+        merge_lerobot(params)
+
+def _run_convert_task(app):
+    with app.app_context():
+        run_convert_task()
 
 def convert(app, params):
     with app.app_context():

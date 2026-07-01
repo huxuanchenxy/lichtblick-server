@@ -67,6 +67,7 @@ def addAnnonation():
     data.objectb = request.params.get('objectb', None)
     data.description = request.params.get('description', '')
     data.description_zh = request.params.get('description_zh', '')
+    data.stepId = request.params.get('stepId', '')
     # data.attempts = request.params.get('attempts', '')
     # data.username = request.params.get('username', '')
     guid = uuid.uuid4().hex
@@ -103,6 +104,7 @@ def update():
         "objectb": request.params.get('objectb', ''),
         "description": request.params.get('description', ''),
         "description_zh": request.params.get('description_zh', ''),
+        "stepId": request.params.get('stepId', ''),
         "modifiedOn": datetime.now(),
         "modifiedBy": request.params.get('username', '')
     }
@@ -129,6 +131,29 @@ def delete():
     message = ""
     try:
         result = repo.delete(id)
+        code = 0
+    except Exception as e:
+        message = str(e)
+    
+    return {
+        "code": code,
+        "data": result,
+        "message": message
+    }
+
+@bp.route('/updateQuality', methods=['GET', "POST"])
+@parse_params
+def updateQuality():
+    id = request.params.get('id', '')
+    
+    data = {
+        "quality": request.params.get('quality', 0),
+    }
+    
+    code = 1
+    message = ""
+    try:
+        result = repo.update(id, data)
         code = 0
     except Exception as e:
         message = str(e)

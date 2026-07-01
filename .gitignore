@@ -222,3 +222,4 @@ docker/server/
 docker/web/
 docker/logs/
 files/
+cache/

@@ -1,5 +1,4 @@
 
-from minio import Minio
 from minio.error import S3Error
 from pathlib import Path
 import tarfile
@@ -8,12 +7,7 @@ import json
 from datetime import datetime, timedelta
 import logging
 
-client = Minio(
-    "10.89.34.9:4002",      # 替换为你的 MinIO 地址和端口
-    access_key="minioadmin",  # 替换为你的 Access Key
-    secret_key="minioadmin",  # 替换为你的 Secret Key
-    secure=False                    # 是否使用 HTTPS
-)
+from app.extensions import minio_client
 
 download_dir = "download"
 
@@ -25,7 +19,7 @@ def download_file_bytes(bucket_name, object_name):
     
     try:
         # 获取对象数据流
-        response = client.get_object(bucket_name, object_name)
+        response = minio_client.get_object(bucket_name, object_name)
         
         # 读取数据，例如读取文本内容
         data = response.read()
@@ -41,7 +35,7 @@ def download_file_bytes(bucket_name, object_name):
 def download_file(bucket_name, object_name):
     save_path = get_cache_path(bucket_name, object_name)
     try:
-        client.fget_object(bucket_name, object_name, save_path)
+        minio_client.fget_object(bucket_name, object_name, save_path)
         return save_path
     except Exception as err:
         logging.info(f"下载文件失败: {err}")
@@ -71,7 +65,7 @@ def upload_file(bucket, fold, file_name):
 
     sourefile = compress(fold)
 
-    client.fput_object(
+    minio_client.fput_object(
         bucket, 
         object_name, 
         sourefile
@@ -79,7 +73,7 @@ def upload_file(bucket, fold, file_name):
     expiry = timedelta(days=7)
 
     # 生成下载链接
-    url = client.presigned_get_object(
+    url = minio_client.presigned_get_object(
         bucket, 
         object_name, 
         expires=expiry
