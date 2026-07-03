@@ -16,6 +16,34 @@ bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
 
+
+@bp.route('/getdatalist', methods=['GET'])
+def getDataList():    
+    data = None
+    datalistId = request.args.get('datalistId')
+    # print("datalistId:::",datalistId);
+    code = 1
+    message = "" 
+    try:
+        row = repo.get_DataListfById(datalistId)       
+        c_fileLocationMinio,  c_suoshurenwu, c_dangqianzhuangtai = row;
+        data = {
+            "c_fileLocationMinio": c_fileLocationMinio,
+            "c_suoshurenwu": c_suoshurenwu,
+            "c_dangqianzhuangtai": c_dangqianzhuangtai,
+        }
+        code = 0
+    except Exception as e:
+        message = str(e)
+    return {
+        "code": code,
+        "data":  data,
+        "message": message
+    }
+
+
+
+
 @bp.route('/get_objects', methods=['GET'])
 def getObjects():
     data = None

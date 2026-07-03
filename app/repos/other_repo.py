@@ -21,6 +21,17 @@ class OtherRepo:
         data = db.session.query(Skill).filter(Skill.isDeleted == 0).all()
         return data
 
+    def  get_DataListfById(self, datalistId):
+        sql_state_fields = text("""
+              SELECT c_fileLocationMinio,c_suoshurenwu,c_dangqianzhuangtai FROM 
+              t_datalist    WHERE    datalistId=:datalistId AND isDeleted=0;	           
+        """) 
+        row = db.session.execute(sql_state_fields, {"datalistId": datalistId}).fetchone()
+        # breakpoint()         
+        return row
+      
+    
+    
     def get_Steps(self, taskId):
         sql_state_fields = text("""
             select a.c_renwumingcheng, b.c_caijidongzuo, d.caijibuzhouId, d.c_buzhoumiaoshu from t_caijirenwu a
