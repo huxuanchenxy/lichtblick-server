@@ -125,7 +125,7 @@ def extract_feature(msg, config):
             w = config.get('image_width', 640)
             h = config.get('image_height', 480)
             features["image"] = {
-                "dtype": "image",
+                "dtype": "video",
                 "shape": [h, w, c],  # 默认尺寸
                 "info": None
             }
@@ -169,7 +169,6 @@ class McapDataProcess:
                 'timestamp': timestamp_sec,
                 'data': ros_msg
             })
-        breakpoint()
         return topic_data
     
     def align_timestamps(self, topic_data: Dict[str, List]) -> List[Dict]:

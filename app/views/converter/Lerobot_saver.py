@@ -85,7 +85,7 @@ def cal_stats_images(images):
     
     return stats
 
-def cal_episode_stats(df): 
+def cal_episode_stats1(df): 
     stats = {}
     for col in df.columns:
         if df[col].dtype == 'object' and isinstance(df[col].iloc[0], (np.ndarray, list)):
@@ -108,6 +108,59 @@ def cal_episode_stats(df):
                 'std': float(df[col].std()),
                 'count': [len(df[col])]
             }
+    return stats
+
+def cal_episode_stats(df):
+    """
+    计算每个特征的统计信息
+    
+    对于多维特征（如 state, action），每个维度分别计算统计值
+    对于标量特征（如 timestamp），计算全局统计值
+    """
+    stats = {}
+    
+    for col in df.columns:
+        # 检查是否是数组/列表类型
+        first_val = df[col].iloc[0]
+        is_array = isinstance(first_val, (np.ndarray, list))
+        
+        if is_array:
+            # 多维特征：如 action, state, gripper 等
+            # 将所有样本堆叠成 2D 数组 (n_samples, n_dims)
+            try:
+                values = np.vstack(df[col].values)  # shape: (n_samples, n_dims)
+                n_samples, n_dims = values.shape
+                
+                # 对每个维度分别计算统计值
+                stats[col] = {
+                    'min': np.min(values, axis=0).tolist(),      # 每个维度的最小值
+                    'max': np.max(values, axis=0).tolist(),      # 每个维度的最大值
+                    'mean': np.mean(values, axis=0).tolist(),    # 每个维度的均值
+                    'std': np.std(values, axis=0).tolist(),      # 每个维度的标准差
+                    'count': [n_samples]                            # 样本数（标量）
+                }
+                
+            except Exception as e:
+                # 如果堆叠失败，可能是不规则长度，降级处理
+                print(f"⚠️ {col} 堆叠失败: {e}")
+                stats[col] = {
+                    'min': [float(np.min([np.min(v) for v in df[col]]))],
+                    'max': [float(np.max([np.max(v) for v in df[col]]))],
+                    'mean': [float(np.mean([np.mean(v) for v in df[col]]))],
+                    'std': [float(np.std([np.std(v) for v in df[col]]))],
+                    'count': [len(df)]
+                }
+        else:
+            # 标量特征：如 timestamp, episode_index 等
+            # 整体计算统计值，转为数组
+            stats[col] = {
+                'min': [float(df[col].min())],
+                'max': [float(df[col].max())],
+                'mean': [float(df[col].mean())],
+                'std': [float(df[col].std())],
+                'count': [len(df)]
+            }
+    
     return stats
 
 class LerobotSaver:
@@ -159,7 +212,7 @@ class LerobotSaver:
                 chunk_video_dir = self.output_dir / "videos" / f"chunk-{chunk_idx:03d}"
                 chunk_video_dir.mkdir(parents=True, exist_ok=True)
                 for camera_name in camera_names.values():
-                    (chunk_video_dir / f"{camera_name}").mkdir(parents=True, exist_ok=True)
+                    (chunk_video_dir / f"observation.images.{camera_name}").mkdir(parents=True, exist_ok=True)
 
             is_last = (idx == total_episodes - 1)
             # 保存图像视频
@@ -167,7 +220,7 @@ class LerobotSaver:
             for topic_name, images in episode["images"].items():
                 if images:
                     camera_name = camera_names[topic_name]
-                    video_path = chunk_video_dir / f"{camera_name}" / f"episode_{episode['index']:06d}.mp4"
+                    video_path = chunk_video_dir / f"observation.images.{camera_name}" / f"episode_{episode['index']:06d}.mp4"
                     fps = self.config.get('sampling_freq', 30)
                     self._save_video(images, str(video_path), fps)
                     total_videos = total_videos + 1
@@ -313,27 +366,6 @@ class LerobotSaver:
 
         logging.info(f"数据集已保存到: {self.output_dir}")
 
-    def generate_features_with_dtype(self, data, features):
-        names = []
-        if hasattr(data, "names"):
-            names = data["names"]
-        for key, values in data.items():
-            if key == "names":
-                continue
-            feat_name = f"{key}"
-            dim = len(values)
-            if dim == 0:
-                return
-            if isinstance(values[0], str):
-                dtype = "string"
-            else:
-                dtype = values.dtype.name
-            
-            features[feat_name] = {
-                "dtype": dtype,
-                "shape": [dim],
-                "names": names
-            }
     
     def create_feature(self, feature_config, camera_names) -> Dict[str, Any]:
         """
@@ -405,66 +437,6 @@ class LerobotSaver:
         
         return features
     
-    def create_feature1(self, episode) -> Dict[str, Any]:
-        """
-        Args:
-            robot_type: 机器人类型标识
-            fps: 帧率
-            state_dim: 状态向量维度
-            action_dim: 动作向量维度
-            camera_names: 相机名称列表
-            
-        Returns:
-            符合 LeRobot 规范的 info.json 字典
-        """
-        
-        features = {
-            "timestamp": {
-                "dtype": "float32",
-                "shape": [1],
-                "info": None
-            },
-            "episode_index": {
-                "dtype": "int64",
-                "shape": [1],
-                "info": None
-            },
-            "index": {
-                "dtype": "int64",
-                "shape": [1],
-                "info": None
-            },
-            "next.done": {
-                "dtype": "bool",
-                "shape": [1],
-                "info": None
-            }
-        }
-        
-        # state
-        if len(episode.states) > 0:
-            first = episode.states[0]
-            self.generate_features_with_dtype(first, features)
-        # action
-        if len(episode.actions) > 0:
-            first = episode.actions[0]
-            self.generate_features_with_dtype(first, features)
-        
-        # 添加相机特征
-        for cam, images in episode.images.items():
-            if len(images) == 0:
-                continue
-            first = images[0]
-            img_bgr = cv2.imdecode(first, cv2.IMREAD_COLOR)
-            h, w, c = img_bgr.shape
-            feat_name = f"observation.images.{cam}"
-            features[feat_name] = {
-                "dtype": "image",
-                "shape": [h, w, c],  # 默认尺寸
-                "info": None
-            }
-            
-        return features
     
     def _save_video(self, images: List[np.ndarray], output_path: str, fps):
         """保存图像列表为视频文件"""

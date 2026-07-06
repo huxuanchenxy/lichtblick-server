@@ -17,3 +17,6 @@ docker compose build
 docker compose up -d
 
 
+wsl:
+conda active lichtblick-server-py312
+python -m lerobot.scripts.convert_dataset_v21_to_v30 --repo-id test --root ../../test/d1
