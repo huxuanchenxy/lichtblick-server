@@ -169,6 +169,7 @@ class McapDataProcess:
                 'timestamp': timestamp_sec,
                 'data': ros_msg
             })
+        breakpoint()
         return topic_data
     
     def align_timestamps(self, topic_data: Dict[str, List]) -> List[Dict]:
@@ -502,7 +503,7 @@ def mcap_convert(params):
     object_name = params["object_name"]
     tasktype = params["tasktype"]
     
-    # 任务状态 1 未开始 2 已开始 3 任务完成
+    # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
     repoOther.update_task_status(taskid, 2);
     file_path = get_cache_path(bucket_name, object_name)
     
@@ -512,7 +513,7 @@ def mcap_convert(params):
     
     if not file_path.exists() :
         logging.info(f"下载失败：{file_path}")
-        repoOther.update_task_status(taskid, 1);
+        repoOther.update_task_status(taskid, 4);
         return
     
     logging.info(f"开始转换：{file_path}")
@@ -553,7 +554,7 @@ def mcap_convert(params):
             hdf5 = Hdf5Saver(data_processed, output_dir, config)
             hdf5.save()
     except Exception as e:
-        repoOther.update_task_status(taskid, 1);
+        repoOther.update_task_status(taskid, 4);
         logging.info(f"转换失败{file_path}. {e}")
         return
     # 上传

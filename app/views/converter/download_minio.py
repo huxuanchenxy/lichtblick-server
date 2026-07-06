@@ -5,6 +5,8 @@ from minio.error import S3Error
 import logging
 from pathlib import Path
 import tarfile
+import json
+from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
@@ -59,3 +61,46 @@ def download_lerobot(
 
         return local_file_path
 
+
+def compress(fold):
+    output = str(fold) + ".tar.gz"
+    try:
+        with tarfile.open(output, 'w:gz') as tar:
+            for root, dirs, files in os.walk(fold):
+                for file in files:
+                    full_path = os.path.join(root, file)
+                    arcname = os.path.relpath(full_path, fold)
+                    tar.add(full_path, arcname=arcname)
+        #     tar.add(fold)
+        return output
+    except Exception as err:
+        logging.info(f"压缩文件失败: {err}")
+
+def upload_file(bucket, object_name, fold):
+    file_name = object_name.name
+
+    if isinstance(object_name, Path):
+        object_name = str(object_name)
+
+    object_name = object_name.replace('\\', '/')
+
+    sourcefile = compress(fold)
+
+    minio_client.fput_object(
+        bucket, 
+        object_name, 
+        sourcefile
+    )
+    expiry = timedelta(days=7)
+
+    # 生成下载链接
+    url = minio_client.presigned_get_object(
+        bucket, 
+        object_name, 
+        expires=expiry
+    )
+    json_string = json.dumps([{
+        "name": file_name,
+        "url": url
+    }])
+    return json_string

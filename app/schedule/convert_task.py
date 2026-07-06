@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from app.repos import OtherRepo
 from app.views.converter.mcap_converter import mcap_convert
+from app.views.converter.lerobot_merge import merge_lerobot
 
 repoOther = OtherRepo()
 
@@ -31,7 +32,7 @@ def parse_minio_url(url):
     
     return bucket_name, object_name
 
-def run_convert_task():
+def run_convert_task():  
     tasks_running = repoOther.get_tasks_running()
     num = len(tasks_running)
     if num > 1:
@@ -53,12 +54,46 @@ def run_convert_task():
             "tasktype": tasktype
         }
         mcap_convert(params)
-    
+
+def run_merge_task():
+    tasks_running = repoOther.get_merge_task_by_status(2)
+    num = len(tasks_running)
+    if num > 1:
+        logging.info(f"有{num}个合并任务正在运行。。。")
+        return
+    tasks_pendding = repoOther.get_merge_task_by_status(1)
+    tasks = tasks_pendding[:1]
+    for task in tasks:
+        taskId, = task
+        data = repoOther.get_merge_files_by_id(taskId)
+        
+        fileIds = []
+        for item in data:
+            _, fileId = item
+            fileIds.append(fileId)
+        
+        list = repoOther.get_converted_by_fileIds(fileIds)
+        if len(list) < 2:
+            logging.info("合并任务要两个以上的文件。。。")
+            return
+        files = []
+        for item in list:
+            mdDatalistId, c_wenjianweizhi, createdOn = item
+            url = json.loads(c_wenjianweizhi)[0]['url']
+            bucket_name , object_name = parse_minio_url(url)
+            files.append((bucket_name , object_name))
+        params = {
+            "files": files,
+            "taskId": taskId,
+        }
+        merge_lerobot(params)
+
 
 def run(app):
     
-    # schedule.every(1).minutes.do(run_convert_task)
-    schedule.every(100000).seconds.do(run_convert_task)
+    schedule.every(1000).minutes.do(run_convert_task)
+    schedule.every(1000).minutes.do(run_merge_task)
+    # schedule.every(100000).seconds.do(run_convert_task)
     logging.info(f"定时任务已启动, 每分钟运行一次转换任务")
     while True:
         with app.app_context():

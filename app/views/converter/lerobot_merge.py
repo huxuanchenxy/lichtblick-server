@@ -6,11 +6,15 @@ import shutil
 import re
 import pandas as pd
 import logging
+import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 from collections import defaultdict
-from .download_minio import download_lerobot
+from .download_minio import download_lerobot, upload_file
 
+from app.repos import OtherRepo
+
+repoOther = OtherRepo()
 logger = logging.getLogger(__name__)
 
 class LeRobotMergerV21:
@@ -41,16 +45,16 @@ class LeRobotMergerV21:
         
         if output_dir.exists():
             if overwrite:
-                print(f"⚠️  删除已存在的输出目录: {output_dir}")
+                logger.info(f"⚠️  删除已存在的输出目录: {output_dir}")
                 shutil.rmtree(output_dir)
             else:
                 raise FileExistsError(f"输出目录已存在: {output_dir}")
         
         output_dir.mkdir(parents=True, exist_ok=True)
         
-        print("=" * 70)
-        print("📦 合并 LeRobot v2.1 格式数据集 (支持任务去重)")
-        print("=" * 70)
+        logger.info("=" * 70)
+        logger.info("📦 合并 LeRobot v2.1 格式数据集")
+        logger.info("=" * 70)
         
         # 1. 加载所有数据集信息
         dataset_infos = []
@@ -61,10 +65,9 @@ class LeRobotMergerV21:
             
             info = self._load_dataset_info(path)
             dataset_infos.append(info)
-            print(f"📂 {path.name}: {info['num_episodes']} episodes, {info['num_frames']} frames")
+            logger.info(f"📂 {path.name}: {info['num_episodes']} episodes, {info['num_frames']} frames")
         
-         # ✅ 新增：验证 features 一致性，不一致则拒绝合并
-        print("\n🔍 验证 features 一致性...")
+        logger.info("\n🔍 验证 features 一致性...")
         self._validate_features(dataset_infos)
 
         # 2. 创建输出目录结构
@@ -76,11 +79,9 @@ class LeRobotMergerV21:
         videos_dir.mkdir(parents=True, exist_ok=True)
         
         # 3. 第一遍：收集所有任务，按描述去重，建立 task_index 映射
-        print("\n📝 建立任务索引映射 (按描述去重)...")
         all_tasks = []
         
         for info in dataset_infos:
-            breakpoint()
             tasks = self._load_tasks(info['path'])
             for task in tasks:
                 old_task_idx = task['task_index']
@@ -90,7 +91,7 @@ class LeRobotMergerV21:
                 # 检查是否已存在相同描述的任务
                 if task_desc in self.task_desc_to_new_index:
                     new_task_idx = self.task_desc_to_new_index[task_desc]
-                    print(f"      {info['path'].name} task_{old_task_idx} -> task_{new_task_idx} (已存在相同描述)")
+                    logger.info(f"      {info['path'].name} task_{old_task_idx} -> task_{new_task_idx} (已存在相同描述)")
                 else:
                     new_task_idx = self.next_task_index
                     self.next_task_index += 1
@@ -100,18 +101,18 @@ class LeRobotMergerV21:
                     new_task = task.copy()
                     new_task['task_index'] = new_task_idx
                     all_tasks.append(new_task)
-                    print(f"      {info['path'].name} task_{old_task_idx} -> task_{new_task_idx} (新任务: '{task_desc[:40]}...')")
+                    logger.info(f"      {info['path'].name} task_{old_task_idx} -> task_{new_task_idx} (新任务: '{task_desc[:40]}...')")
                 
                 # 记录映射: (源路径, 旧task_index) -> 新task_index
                 mapping_key = (str(info['path']), old_task_idx)
                 self.task_index_mapping[mapping_key] = new_task_idx
         
         # 打印汇总信息
-        print(f"\n   ✅ 共 {len(all_tasks)} 个唯一任务 (去重后)")
-        print(f"   ✅ 总共处理了 {len(self.task_index_mapping)} 个任务映射")
+        logger.info(f"\n   ✅ 共 {len(all_tasks)} 个唯一任务 (去重后)")
+        logger.info(f"   ✅ 总共处理了 {len(self.task_index_mapping)} 个任务映射")
         
         # 4. 第二遍：复制数据并更新索引
-        print("\n🔗 正在合并 episodes...")
+        logger.info("\n🔗 正在合并 episodes...")
         all_video_keys = set()
         for info in dataset_infos:
             all_video_keys.update(info['video_keys'])
@@ -120,7 +121,7 @@ class LeRobotMergerV21:
         episode_meta_list = []
         
         for info in dataset_infos:
-            print(f"\n   处理: {info['path'].name}")
+            logger.info(f"\n   处理: {info['path'].name}")
             
             episode_meta = self._copy_and_reindex_data(
                 info, data_dir, videos_dir, all_video_keys
@@ -128,11 +129,11 @@ class LeRobotMergerV21:
             episode_meta_list.extend(episode_meta)
         
         self.total_episodes = len(episode_meta_list)
-        print(f"\n   ✅ 总共合并了 {self.total_episodes} 个 episodes")
-        print(f"   ✅ 总共 {self.frame_offset} 帧")
+        logger.info(f"\n   ✅ 总共合并了 {self.total_episodes} 个 episodes")
+        logger.info(f"   ✅ 总共 {self.frame_offset} 帧")
         
         # 5. 处理 episodes_stats.jsonl（更新 episode_index）
-        print("\n📊 处理 episode stats...")
+        logger.info("\n📊 处理 episode stats...")
         all_episode_stats = []
         for info in dataset_infos:
             stats = self._load_episode_stats(info['path'])
@@ -144,26 +145,26 @@ class LeRobotMergerV21:
                         stat['episode_index'] = self.episode_index_mapping[mapping_key]
                         all_episode_stats.append(stat)
                     else:
-                        print(f"   ⚠️  警告: 找不到 episode 映射: {info['path'].name} ep_{old_ep_idx}")
+                        logger.info(f"   ⚠️  警告: 找不到 episode 映射: {info['path'].name} ep_{old_ep_idx}")
         
-        print(f"   ✅ 共 {len(all_episode_stats)} 条 stats")
+        logger.info(f"   ✅ 共 {len(all_episode_stats)} 条 stats")
         
         # 6. 保存元数据
-        print("\n💾 保存元数据...")
+        logger.info("\n💾 保存元数据...")
         
         self._save_info(meta_dir, dataset_infos, all_video_keys)
         self._save_episodes_jsonl(meta_dir, episode_meta_list)
         self._save_tasks_jsonl(meta_dir, all_tasks)
         self._save_episode_stats(meta_dir, all_episode_stats)
         
-        print("\n" + "=" * 70)
-        print(f"✅ 合并完成！")
-        print(f"📁 输出路径: {output_dir}")
-        print(f"📊 总 episodes: {self.total_episodes}")
-        print(f"📊 总帧数: {self.frame_offset}")
-        print(f"📋 总任务数: {len(all_tasks)} (去重后)")
-        print(f"📹 视频 keys: {list(all_video_keys)}")
-        print("=" * 70)
+        logger.info("\n" + "=" * 70)
+        logger.info(f"✅ 合并完成！")
+        logger.info(f"📁 输出路径: {output_dir}")
+        logger.info(f"📊 总 episodes: {self.total_episodes}")
+        logger.info(f"📊 总帧数: {self.frame_offset}")
+        logger.info(f"📋 总任务数: {len(all_tasks)} (去重后)")
+        logger.info(f"📹 视频 keys: {list(all_video_keys)}")
+        logger.info("=" * 70)
     
     def _validate_features(self, dataset_infos: List[Dict]):
         """
@@ -171,7 +172,7 @@ class LeRobotMergerV21:
         如果不一致，打印详细差异并抛出异常，拒绝合并
         """
         if len(dataset_infos) <= 1:
-            print("   ✅ 只有一个数据集，无需验证")
+            logger.info("   ✅ 只有一个数据集，无需验证")
             return
         
         # 提取所有 features
@@ -193,11 +194,11 @@ class LeRobotMergerV21:
         has_error = False
         error_messages = []
         
-        print(f"   📋 基准数据集: {base['name']}")
-        print(f"   📋 基准特征: {sorted(base_names)}")
+        logger.info(f"   📋 基准数据集: {base['name']}")
+        logger.info(f"   📋 基准特征: {sorted(base_names)}")
         
         for f in all_features[1:]:
-            print(f"\n   🔍 检查: {f['name']}")
+            logger.info(f"\n   🔍 检查: {f['name']}")
             
             # 检查 1: 特征名称是否完全一致
             if f['feature_names'] != base_names:
@@ -237,23 +238,19 @@ class LeRobotMergerV21:
         
         # 如果有错误，打印汇总并拒绝合并
         if has_error:
-            print("\n" + "=" * 70)
-            print("❌ 合并被拒绝: features 不一致！")
-            print("=" * 70)
-            print("\n".join(error_messages))
-            print("\n💡 解决方法:")
-            print("   1. 使用 LeRobot 的 remove_feature 移除不一致的特征")
-            print("   2. 手动统一所有数据集的 features 后再合并")
-            print("   3. 只合并 features 一致的数据集")
-            print("=" * 70)
+            logger.info("\n" + "=" * 70)
+            logger.info("❌ 合并被拒绝: features 不一致！")
+            logger.info("=" * 70)
+            logger.info("\n".join(error_messages))
+            logger.info("=" * 70)
             raise ValueError(
                 f"features 不一致，拒绝合并！\n"
                 f"基准数据集: {base['name']}\n"
                 f"问题详情: {error_messages[0] if error_messages else '请检查上方日志'}"
             )
         
-        print(f"\n   ✅ 所有数据集的 features 完全一致！")
-        print(f"   📋 特征列表: {sorted(base_names)}")
+        logger.info(f"\n   ✅ 所有数据集的 features 完全一致！")
+        logger.info(f"   📋 特征列表: {sorted(base_names)}")
 
     def _load_dataset_info(self, dataset_path: Path) -> Dict:
         """加载 v2.1 数据集的完整信息"""
@@ -330,7 +327,7 @@ class LeRobotMergerV21:
                         if mapping_key in self.task_index_mapping:
                             new_task_idx = self.task_index_mapping[mapping_key]
                         else:
-                            print(f"   ⚠️  警告: 找不到 task_index 映射: {src_path} task_{old_task_idx}")
+                            logger.info(f"   ⚠️  警告: 找不到 task_index 映射: {src_path} task_{old_task_idx}")
                     
                     # 计算新的 episode_index
                     new_ep_idx = self.new_episode_index
@@ -465,6 +462,7 @@ class LeRobotMergerV21:
 
 def merge_lerobot(params):
     files = params["files"]
+    taskId = params["taskId"]
     DATASET_PATHS = []
     for bucket_name, object_name in files:
         path = download_lerobot(bucket_name, object_name)
@@ -486,17 +484,43 @@ def merge_lerobot(params):
     # ]
     
     # 合并后的输出路径
-    output_path = Path("download") / "merged_tmp"
+    guid = uuid.uuid4().hex
+    output_path = Path("download") / f"merged_{guid}"
     OUTPUT_PATH = output_path
     
     # 是否覆盖已有输出
     OVERWRITE = True
     # =============================================
-    
-    merger = LeRobotMergerV21()
-    merger.merge_datasets(
-        dataset_paths=DATASET_PATHS,
-        output_path=OUTPUT_PATH,
-        overwrite=OVERWRITE
-    )
+    try:
+        # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
+        param = {
+            "c_renwuzhuangtai": 2
+        }
+        repoOther.update_merge_task_status(taskId, param)
+        merger = LeRobotMergerV21()
+        merger.merge_datasets(
+            dataset_paths=DATASET_PATHS,
+            output_path=OUTPUT_PATH,
+            overwrite=OVERWRITE
+        )
 
+        # 上传
+        
+        bucket_name = "uav"
+        object_name = Path(f"merged_{guid}") / "merged.tar.gz"
+        logging.info(f"开始上传：{OUTPUT_PATH}")
+        position = upload_file(bucket_name, object_name, OUTPUT_PATH)
+        param = {
+            "c_renwuzhuangtai": 3,
+            "c_wenjianweizhi": position
+        }
+        repoOther.update_merge_task_status(taskId, param)
+        logging.info(f"合并任务完成")
+    except Exception as e:
+        logging.info(f"合并失败. {e}")
+        param = {
+            "c_renwuzhuangtai": 4
+        }
+        repoOther.update_merge_task_status(taskId, param)
+        return
+    

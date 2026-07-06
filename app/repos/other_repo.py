@@ -157,11 +157,26 @@ class OtherRepo:
         return list
     
     def get_tasks_running(self):
-        # list = db.session.query(DataProcessTask).filter(
-        #     DataProcessTask.c_renwuzhuangtai.in_([1, 2]), 
-        #     DataProcessTask.isDeleted == 0
-        # ).all()
         list = db.session.query(DataProcessTask).filter_by(c_renwuzhuangtai=2, isDeleted=0).all()
+        return list
+    
+    def get_merge_files_by_id(self, taskId):
+        sql = text("""
+            SELECT a.c_shujuhebingrenwumingcheng, c.c_wenjianid from t_shujuhebingrenwu a
+                JOIN t_reference_list_map b on a.shujuhebingrenwuId = b.objectId
+                JOIN t_shujuchulirenwu c on c.shujuchulirenwuId = b.toId
+                WHERE a.shujuhebingrenwuId = :taskId
+        """)
+        
+        list = db.session.execute(sql, {"taskId": taskId}).fetchall()
+        return list
+    
+    def get_merge_task_by_status(self, status):
+        sql = text("""
+            SELECT shujuhebingrenwuId from t_shujuhebingrenwu WHERE c_renwuzhuangtai = :status
+        """)
+        
+        list = db.session.execute(sql, {"status": status}).fetchall()
         return list
     
     def get_converted_by_fileIds(self, fileIds):
@@ -179,14 +194,23 @@ class OtherRepo:
         list = db.session.execute(sql, {"fileIds": tuple(fileIds)}).fetchall()
         return list
 
-        
-
     def update_task_status(self, taskid, status):
         task = db.session.query(DataProcessTask).filter_by(shujuchulirenwuId=taskid, isDeleted=0).first()
         if task:
             task.c_renwuzhuangtai = status
             task.modifiedOn = datetime.now()
             db.session.commit()
+    
+    def update_merge_task_status(self, taskId, data):
+        set_clause = ", ".join([f"{key} = :{key}" for key in data.keys()])
+        sql = text(f"""
+            UPDATE t_shujuhebingrenwu 
+            SET {set_clause}
+            WHERE shujuhebingrenwuId = :taskId
+        """)
+        params = {**data, "taskId": taskId}
+        db.session.execute(sql, params)
+        db.session.commit()
     
     def insert_converted_file(self, userid, fileid, filetype, position):
         data = ConvertedFiles()
@@ -199,6 +223,7 @@ class OtherRepo:
         data.mdDatalistId = fileid
         data.c_mubiaogeshi = filetype
         data.c_wenjianweizhi = position
+        data.isDeleted = 0
 
         result = db.session.add(data)
         db.session.commit()

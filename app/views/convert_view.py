@@ -11,16 +11,16 @@ from app.repos import AnnonationRepoNew, OtherRepo
 
 from .utils import parse_params, parse_minio_url
 from .converter.mcap_converter import mcap_convert
-from app.schedule.convert_task import run_convert_task
+from app.schedule.convert_task import run_convert_task, run_merge_task
 from .converter.lerobot_merge import merge_lerobot
 
-bp = Blueprint('convert', __name__, url_prefix='/convert')
+bp = Blueprint('task', __name__, url_prefix='/task')
 
 repo = AnnonationRepoNew()
 otherRepo = OtherRepo()
 
-@bp.route('/start', methods=['GET'])
-def start_task():
+@bp.route('/start_convert', methods=['GET'])
+def start_convert_task():
     code = 1
     message = ""
     try:
@@ -36,14 +36,35 @@ def start_task():
         "message": message
     }
 
+@bp.route('/start_merge', methods=['GET'])
+def start_merge_task():
+    code = 1
+    message = ""
+    try:
+        app = current_app._get_current_object()
+        t1 = threading.Thread(target=_run_merge_task, args=(app, ))
+        t1.start()
+        code = 0
+    except Exception as e:
+        message = str(e)
+
+    return {
+        "code": code,
+        "message": message
+    }
+
 @bp.route('/merge', methods=['GET'])
 def start_merge():
     code = 1
     message = ""
     try:
-        fileIds = ['0001003-d20128c03b9b4f3cbe462c5f1361c50d', '0001003-d56bf5ee056746d48d8f77e55a445c3d']
+        fileIds = ['0001003-d20128c03b9b4f3cbe462c5f1361c50d', '0001003-5369dba42ae8419c86421116baedd7f1']
         list = otherRepo.get_converted_by_fileIds(fileIds)
-        
+        if len(list) < 2:
+            return {
+                "code": 1,
+                "message": "文件数小于2个"
+            }
         files = []
         for item in list:
             mdDatalistId, c_wenjianweizhi, createdOn = item
@@ -112,6 +133,10 @@ def _run_lerobot_merge(app, params):
 def _run_convert_task(app):
     with app.app_context():
         run_convert_task()
+
+def _run_merge_task(app):
+    with app.app_context():
+        run_merge_task()
 
 def convert(app, params):
     with app.app_context():
