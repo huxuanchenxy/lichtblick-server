@@ -11,7 +11,7 @@ from sqlalchemy.inspection import inspect
 from app.models import AnnonationNew
 from app.repos import AnnonationRepoNew
 
-from .utils import parse_params, models_to_json, model_to_dict, create_annotation_json
+from app.utils.utils import parse_params, models_to_json, model_to_dict, create_annotation_json
 
 bp = Blueprint('annonation', __name__, url_prefix='/annonation')
 

@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 from collections import defaultdict
-from .download_minio import download_lerobot, upload_file
+from app.utils.download_minio import download_lerobot, upload_file
 
 from app.repos import OtherRepo
 

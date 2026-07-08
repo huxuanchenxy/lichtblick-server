@@ -27,7 +27,7 @@ from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 
 from app.repos import OtherRepo
 from .download import download_file, upload_file, get_cache_path
-from ..utils import create_annotation_json, create_robot_config
+from app.utils.utils import create_annotation_json, create_robot_config
 from .Lerobot_saver import LerobotSaver
 from .Hdf5_saver import Hdf5Saver
 from .time_aligner import TimeAligner
@@ -503,7 +503,7 @@ def mcap_convert(params):
     tasktype = params["tasktype"]
     
     # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
-    repoOther.update_task_status(taskid, 2);
+    # repoOther.update_task_status(taskid, 2);
     file_path = get_cache_path(bucket_name, object_name)
     
     if not file_path.exists():

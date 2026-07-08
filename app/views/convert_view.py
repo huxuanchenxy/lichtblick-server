@@ -9,10 +9,10 @@ from flask import current_app
 
 from app.repos import AnnonationRepoNew, OtherRepo
 
-from .utils import parse_params, parse_minio_url
-from .converter.mcap_converter import mcap_convert
+from app.utils.utils import parse_params, parse_minio_url
+from app.converter.mcap_converter import mcap_convert
 from app.schedule.convert_task import run_convert_task, run_merge_task, run_quality_task
-from .converter.lerobot_merge import merge_lerobot
+from app.converter.lerobot_merge import merge_lerobot
 
 bp = Blueprint('task', __name__, url_prefix='/task')
 

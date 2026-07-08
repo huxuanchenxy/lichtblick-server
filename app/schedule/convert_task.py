@@ -6,8 +6,8 @@ import json
 from urllib.parse import urlparse
 
 from app.repos import OtherRepo
-from app.views.converter.mcap_converter import mcap_convert
-from app.views.converter.lerobot_merge import merge_lerobot
+from app.converter.mcap_converter import mcap_convert
+from app.converter.lerobot_merge import merge_lerobot
 from app.constants import QualityStatus
 
 repoOther = OtherRepo()

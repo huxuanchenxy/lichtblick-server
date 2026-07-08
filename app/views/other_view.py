@@ -10,7 +10,7 @@ from flask import Blueprint
 from app.models import Options
 from app.repos import OtherRepo
 
-from .utils import parse_params, models_to_json
+from app.utils.utils import parse_params, models_to_json
 
 bp = Blueprint('other', __name__, url_prefix='/other')
 
