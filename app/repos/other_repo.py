@@ -204,6 +204,15 @@ class OtherRepo:
         """)
         list = db.session.execute(sql, {"fileIds": tuple(fileIds)}).fetchall()
         return list
+    
+    def get_quality_task_by_status(self, status):
+        sql = text("""
+            SELECT datalistId, c_fileLocationMinio FROM t_datalist 
+            WHERE isDeleted != 1 AND c_qingxizhuangtai = :status;
+        """)
+        
+        list = db.session.execute(sql, {"status": status}).fetchall()
+        return list
 
     def update_task_status(self, taskid, status):
         task = db.session.query(DataProcessTask).filter_by(shujuchulirenwuId=taskid, isDeleted=0).first()

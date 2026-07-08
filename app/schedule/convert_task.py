@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from app.repos import OtherRepo
 from app.views.converter.mcap_converter import mcap_convert
 from app.views.converter.lerobot_merge import merge_lerobot
+from app.constants import QualityStatus
 
 repoOther = OtherRepo()
 
@@ -89,10 +90,27 @@ def run_merge_task():
         merge_lerobot(params)
 
 
+def run_quality_task():
+    tasks_running = repoOther.get_quality_task_by_status(QualityStatus.PROCESSING)
+    max_running = 3
+    num = len(tasks_running)
+    if num >= max_running:
+        logging.info(f"有{num}个质检任务正在运行。。。")
+        return
+    tasks_pendding = repoOther.get_quality_task_by_status(QualityStatus.UNCHECK)
+    num_process = max_running - num
+    tasks = tasks_pendding[:num_process]
+    breakpoint()
+    for task in tasks:
+        datalistId, c_fileLocationMinio, = task
+        url = json.loads(c_fileLocationMinio)[0]['url']
+        bucket_name , object_name = parse_minio_url(url)
+
 def run(app):
     
     schedule.every(1000).minutes.do(run_convert_task)
     schedule.every(1000).minutes.do(run_merge_task)
+    schedule.every(1000).minutes.do(run_quality_task)
     # schedule.every(100000).seconds.do(run_convert_task)
     logging.info(f"定时任务已启动, 每分钟运行一次转换任务")
     while True:
