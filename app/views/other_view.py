@@ -11,7 +11,9 @@ from app.models import Options
 from app.repos import OtherRepo
 
 from .utils import parse_params, models_to_json
-
+from .utils import parse_params, parse_minio_url
+from datetime import datetime, timedelta
+from app.extensions import minio_client
 bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
@@ -24,11 +26,23 @@ def getDataList():
     # print("datalistId:::",datalistId);
     code = 1
     message = "" 
-    try:
+    try:         
         row = repo.get_DataListfById(datalistId)       
         c_fileLocationMinio,  c_suoshurenwu, c_dangqianzhuangtai = row;
+        url = json.loads(c_fileLocationMinio)[0]['url']
+        bucket_name , object_name = parse_minio_url(url)
+        # print("bucket_name:::",bucket_name);
+        # print("object_name:::",object_name);
+        
+        expiry = timedelta(days=7)
+        url2= minio_client.presigned_get_object(
+        bucket_name, 
+        object_name, 
+        expires=expiry
+       )
+        # print("url:::",url);
         data = {
-            "c_fileLocationMinio": c_fileLocationMinio,
+            "c_fileLocationMinio": url2,
             "c_suoshurenwu": c_suoshurenwu,
             "c_dangqianzhuangtai": c_dangqianzhuangtai,
         }
