@@ -25,23 +25,16 @@ from mcap_ros2.decoder import DecoderFactory
 from mcap_ros1.decoder import DecoderFactory as ROS1DecoderFactory
 from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 
+from app.utils.memory_log import MemoryLog
 from app.repos import OtherRepo
-from .download import download_file, upload_file, get_cache_path
+# from .download import download_file, upload_file, get_cache_path
+from app.utils.download_minio import download_file_width_cache, upload_file
 from app.utils.utils import create_annotation_json, create_robot_config
 from .Lerobot_saver import LerobotSaver
 from .Hdf5_saver import Hdf5Saver
 from .time_aligner import TimeAligner
 
 repoOther = OtherRepo()
-
-@dataclass
-class Episode:
-    """单个 episode 的数据"""
-    index: int
-    timestamps: List[float]
-    states: List[np.ndarray]      # 状态向量 (关节角度等)
-    actions: List[np.ndarray]     # 动作向量
-    images: Dict[str, List[np.ndarray]]  # 多相机图像
 
 def get_message_type(msg):
     """从 schema.name 提取纯消息类型名"""
@@ -133,10 +126,11 @@ def extract_feature(msg, config):
     
 class McapDataProcess:
     def __init__(self, 
-                 mcap_path: str, robot_config: Dict[str, Any], marks):
+                 mcap_path: str, robot_config: Dict[str, Any], marks, log):
         self.mcap_path = mcap_path
         self.config = robot_config
         self.marks = marks
+        self.log = log
     
     def read_mcap_file(self) -> Dict[str, List]:
         with open(self.mcap_path, "rb") as f:
@@ -180,7 +174,7 @@ class McapDataProcess:
         Returns:
             aligned_frames: 对齐后的帧列表，每帧包含各 topic 的对应数据
         """
-        logging.info("正在对齐时间戳...")
+        self.log.info("正在对齐时间戳...")
         
         # 获取所有 topic 的时间戳列表
         timestamps_dict = {}
@@ -237,7 +231,7 @@ class McapDataProcess:
             
             aligned_frames.append(frame)
         
-        logging.info(f"对齐后得到 {len(aligned_frames)} 帧")
+        self.log.info(f"对齐后得到 {len(aligned_frames)} 帧")
         return aligned_frames
     
     def create_episodes(self, aligned_frames: List[Dict]):
@@ -313,7 +307,7 @@ class McapDataProcess:
                     data[key] = np.array(msg.effort, dtype=np.float32)
         else:
             # 尝试直接提取数字值
-            logging.error(f"未能解析消息类型{msg_type}")
+            self.log.info(f"未能解析消息类型{msg_type}")
         
         return data
     
@@ -339,7 +333,7 @@ class McapDataProcess:
         img_bgr = decode_image(msg)
         if img_bgr is None:
             format = getattr(msg, 'encoding', None) or getattr(msg, 'format', '')
-            logging.info(f"图像解码失败，format: {format}")
+            self.log.info(f"图像解码失败，format: {format}")
             return None
         
         h, w = img_bgr.shape[:2]
@@ -386,77 +380,6 @@ class McapDataProcess:
             "data": data_dict,
             "images": images_dict
         }
-        # return Episode(
-        #     index=episode_idx,
-        #     timestamps=timestamps,
-        #     states=states,
-        #     actions=actions,
-        #     images=images_dict
-        # )
-
-    def process_episode1(self, episode_frames: List[Dict], episode_idx: int) -> Episode:
-        """
-        处理单个 episode，提取状态、动作和图像
-        
-        Returns:
-            Episode 对象
-        """
-        timestamps = []
-        states = []
-        actions = []
-        images_dict = {}
-        
-        # 初始化图像字典
-        for camera in self.config.get('cameras', []):
-            images_dict[camera['name']] = []
-        for frame in episode_frames:
-            timestamps.append(frame['timestamp'])
-            # 提取状态
-            state_topic = self.config.get('state_topic')
-            
-            if state_topic and state_topic in frame:
-                topic_feature = self.topic_feature.get()
-                state_msg = frame[state_topic]
-                state = self.parse_message(state_msg, "observation.state")
-                states.append(state)
-            
-            # 提取动作
-            action_topic = self.config.get('action_topic')
-            action_msg_type = self.config.get('action_msg_type')
-            action_msg_fields = self.config.get('action_msg_fields', [])
-            if action_topic and action_topic in frame:
-                action_msg = frame[action_topic]
-                action = self.parse_message(action_msg, "action")
-                actions.append(action)
-            
-            # 提取图像
-            for camera in self.config.get('cameras', []):
-                camera_topic = camera['topic']
-                width = self.config.get('image_width', 0)
-                height = self.config.get('image_height', 0)
-                if camera_topic in frame:
-                    img_msg = frame[camera_topic]
-                    # img = self.extract_image(img_msg, camera.get('encoding', 'rgb8'))
-                    img = self.extract_compressed_image(img_msg, width, height)
-                    if img is not None:
-                        images_dict[camera['name']].append(img)
-        
-        # # 保持数组长度一致（删除不足的部分）
-        # min_len = min(len(timestamps), len(states), len(actions))
-        # if min_len < len(timestamps):
-        #     timestamps = timestamps[:min_len]
-        #     states = states[:min_len]
-        #     actions = actions[:min_len]
-        #     for cam_name in images_dict:
-        #         images_dict[cam_name] = images_dict[cam_name][:min_len]
-        
-        return Episode(
-            index=episode_idx,
-            timestamps=timestamps,
-            states=states,
-            actions=actions,
-            images=images_dict
-        )
     
     def process(self):
         # 1. 读取 MCAP 文件
@@ -480,15 +403,15 @@ class McapDataProcess:
         # 3. 创建episode
         episodes = self.create_episodes(aligned_frames)
         total = len(episodes)
-        logging.info(f"共 {total} 个 episodes")
+        self.log.info(f"共 {total} 个 episodes")
         # 4. 处理每个 episode
         episodes_processed = []
         for idx, episode in enumerate(episodes):
             episode_frames = episode['frames']
             if len(episode_frames) == 0:
-                logging.info(f"跳过 Episode {idx + 1}/{total} 此episode没有数据...")
+                self.log.info(f"跳过 Episode {idx + 1}/{total} 此episode没有数据...")
                 continue
-            logging.info(f"处理 Episode {idx + 1}/{total} ...")
+            self.log.info(f"处理 Episode {idx + 1}/{total} ...")
             episode_processed = self.process_episode(episode_frames, idx)
             episodes_processed.append(episode_processed)
         return episodes_processed
@@ -501,22 +424,14 @@ def mcap_convert(params):
     bucket_name = params["bucket_name"]
     object_name = params["object_name"]
     tasktype = params["tasktype"]
+    log = MemoryLog() 
     
     # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
-    # repoOther.update_task_status(taskid, 2);
-    file_path = get_cache_path(bucket_name, object_name)
+    repoOther.update_task_status(taskid, 2);
     
-    if not file_path.exists():
-        logging.info(f"开始下载：{file_path}")
-        download_file(bucket_name, object_name)
-    
-    if not file_path.exists() :
-        logging.info(f"下载失败：{file_path}")
-        repoOther.update_task_status(taskid, 4);
-        return
-    
-    logging.info(f"开始转换：{file_path}")
+    log.info(f"开始转换：{bucket_name}/{object_name}")
     try:
+        file_path = download_file_width_cache(bucket_name, object_name)
         annotation = create_annotation_json(fileid)
         marks = []
         for mark in annotation["marks"]:
@@ -541,7 +456,7 @@ def mcap_convert(params):
             "marks": marks
         }
 
-        mdp = McapDataProcess(file_path, config, marks)
+        mdp = McapDataProcess(file_path, config, marks, log)
         data_processed = mdp.process()
         config["feature"] = mdp.topic_feature
         file_name = file_path.stem
@@ -554,13 +469,17 @@ def mcap_convert(params):
             hdf5.save()
     except Exception as e:
         repoOther.update_task_status(taskid, 4);
-        logging.info(f"转换失败{file_path}. {e}")
+        log.info(f"转换失败{file_path}. {e}")
         return
     # 上传
-    logging.info(f"开始上传：{file_path}")
-    
-    position = upload_file(bucket_name, output_dir, file_name)
+    log.info(f"开始上传：{file_path}")
+
+    p = Path(object_name)
+    new_filename = p.stem + ".tar.gz"
+    new_object_name = str(p.parent / new_filename)
+    position = upload_file(bucket_name, new_object_name, output_dir)
     repoOther.update_task_status(taskid, 3);
     repoOther.insert_converted_file(userid, fileid, 2, position)
-    logging.info(f"任务完成：{file_path}")
+    log.info(f"任务完成：{bucket_name}/{new_object_name}")
+    print(log.get_logs())
 

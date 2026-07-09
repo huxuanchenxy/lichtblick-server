@@ -232,6 +232,16 @@ class OtherRepo:
         db.session.execute(sql, params)
         db.session.commit()
     
+    def update_quality_task_status(self, fileId, status):
+        sql = text(f"""
+            UPDATE t_datalist 
+            SET c_qingxizhuangtai = :status
+            WHERE datalistId = :fileId
+        """)
+        params = {"fileId": fileId, "status": status}
+        db.session.execute(sql, params)
+        db.session.commit()
+    
     def insert_converted_file(self, userid, fileid, filetype, position):
         data = ConvertedFiles()
         guid = uuid.uuid4().hex

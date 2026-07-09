@@ -9,6 +9,7 @@ from app.repos import OtherRepo
 from app.converter.mcap_converter import mcap_convert
 from app.converter.lerobot_merge import merge_lerobot
 from app.constants import QualityStatus
+from app.quality.mcap_quality import macp_quality
 
 repoOther = OtherRepo()
 
@@ -100,11 +101,17 @@ def run_quality_task():
     tasks_pendding = repoOther.get_quality_task_by_status(QualityStatus.UNCHECK)
     num_process = max_running - num
     tasks = tasks_pendding[:num_process]
-    breakpoint()
+    
     for task in tasks:
         datalistId, c_fileLocationMinio, = task
         url = json.loads(c_fileLocationMinio)[0]['url']
         bucket_name , object_name = parse_minio_url(url)
+        params = {
+            "fileid": datalistId,
+            "bucket_name": bucket_name,
+            "object_name": object_name,
+        }
+        macp_quality(params)
 
 def run(app):
     

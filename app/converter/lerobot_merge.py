@@ -485,7 +485,7 @@ def merge_lerobot(params):
     
     # 合并后的输出路径
     guid = uuid.uuid4().hex
-    output_path = Path("download") / f"merged_{guid}"
+    output_path = Path("cache") / f"merged_{guid}"
     OUTPUT_PATH = output_path
     
     # 是否覆盖已有输出
