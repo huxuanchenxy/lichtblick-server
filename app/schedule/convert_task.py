@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from app.repos import OtherRepo
 from app.converter.mcap_converter import mcap_convert
 from app.converter.lerobot_merge import merge_lerobot
-from app.constants import QualityStatus
+from app.constants import QualityStatus, ConvertStatus
 from app.quality.mcap_quality import macp_quality
 
 repoOther = OtherRepo()
@@ -35,25 +35,44 @@ def parse_minio_url(url):
     return bucket_name, object_name
 
 def run_convert_task():  
-    tasks_running = repoOther.get_tasks_running()
+    # tasks_running = repoOther.get_tasks_running()
+    tasks_running = repoOther.get_convert_task_by_status(ConvertStatus.PROCESSING)
+    
     num = len(tasks_running)
     if num > 1:
         logging.info(f"有{num}个转换任务正在运行。。。")
         return
-    tasks_pendding = repoOther.get_tasks_pending()
+    tasks_pendding = repoOther.get_convert_task_by_status(ConvertStatus.PENDDING)
+    
     tasks = tasks_pendding[:3]
     for task in tasks:
-        taskid, fileid, c_fileLocationMinio, tasktype, c_renwuzhuangtai, deviceid = task
+        # taskid, fileid, c_fileLocationMinio, tasktype, c_renwuzhuangtai, deviceid = task
+        shujuchulirenwuId, c_renwuleixing, c_wenjianid = task
+        file = repoOther.get_convert_file_by_fileId(c_wenjianid)
+        if file is None:
+            logging.info(f"没有找到文件：{c_wenjianid}，跳过此文件")
+            continue
+        
+        deviceid = ""
+        data = repoOther.get_deviceId_by_fileId(c_wenjianid)
+        
+        if data:
+            c_jiqirenshebei, caijirenwuId,c_renwumingcheng = data[0]
+            deviceid = c_jiqirenshebei
+        else:
+            logging.warning(f"数据：{c_wenjianid}没有找到关联的任务，使用默认机器人配置")
+
+        c_fileLocationMinio, = file
         url = json.loads(c_fileLocationMinio)[0]['url']
         bucket_name , object_name = parse_minio_url(url)
         params = {
-            "fileid": fileid,
+            "fileid": c_wenjianid,
             "userid": '',
-            "taskid": taskid,
+            "taskid": shujuchulirenwuId,
             "deviceid": deviceid,
             "bucket_name": bucket_name,
             "object_name": object_name,
-            "tasktype": tasktype
+            "tasktype": c_renwuleixing
         }
         mcap_convert(params)
 
