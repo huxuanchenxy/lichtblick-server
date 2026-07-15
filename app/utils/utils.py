@@ -73,40 +73,36 @@ def create_annotation_json(fileid):
 def get_default_config():
     config = {
         'robot_type': 'custom_robot',
-        'sampling_freq': 30,  # 30 Hz
-        'min_episode_length': 10,  # 最少帧数
+        'sampling_freq': 30, 
         'image_width': 640,
         'image_height': 480,
-        
-        # Topic 映射
-        'state_topic': 'io_teleop/joint_states',
-        'state_msg_type': 'joint_state',
-        'state_msg_fields': ['position'],
-
-        'action_topic': 'io_teleop/joint_cmd',
-        'action_msg_type': 'joint_state',
-        'action_msg_fields': ['position'],
-        
-        # 相机配置
-        'cameras': [
-            {
-                'name': 'ob_camera_01',
-                'topic': '/ob_camera_01/color/image_raw/compressed'
-            },
-            {
-                'name': 'ob_camera_02',
-                'topic': '/ob_camera_02/color/image_raw/compressed'
-            },
-            {
-                'name': 'ob_camera_03',
-                'topic': '/ob_camera_03/color/image_raw/compressed'
-            },
-            {
-                'name': 'ob_camera_04',
-                'topic': '/ob_camera_04/color/image_raw/compressed'
-            }
-        ]
     }
+    # config = {
+    #     'robot_type': 'custom_robot',
+    #     'sampling_freq': 30, 
+    #     'image_width': 640,
+    #     'image_height': 480,
+        
+    #     # Topic 映射
+    #     'state_topic': [{
+    #         'name': '/master/joint_left'
+    #     },{
+    #         'name': '/master/joint_right'
+    #     },{
+    #         'name': '/puppet/end_pose_left'
+    #     },{
+    #         'name': '/puppet/end_pose_right'
+    #     }],
+        
+
+    #     'action_topic': [{
+    #         'name': '/puppet/joint_left'
+    #     },{
+    #         'name': '/puppet/joint_right'
+    #     }],
+        
+        
+    # }
     return config
 
 def create_robot_config(deviceid):

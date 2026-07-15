@@ -13,6 +13,7 @@ from collections import defaultdict
 from app.utils.download_minio import download_lerobot, upload_file
 
 from app.repos import OtherRepo
+from app.utils.memory_log import MemoryLog
 
 repoOther = OtherRepo()
 logger = logging.getLogger(__name__)
@@ -22,7 +23,8 @@ class LeRobotMergerV21:
     
     EPISODES_PER_CHUNK = 1000
     
-    def __init__(self):
+    def __init__(self, log):
+        self.log = log
         self.frame_offset = 0
         self.total_episodes = 0
         self.total_frames = 0
@@ -336,7 +338,7 @@ class LeRobotMergerV21:
                     # 记录 episode 映射（用于更新 stats）
                     ep_mapping_key = (str(src_path), original_ep_idx)
                     self.episode_index_mapping[ep_mapping_key] = new_ep_idx
-                    
+
                     chunk_idx = new_ep_idx // self.EPISODES_PER_CHUNK
                     chunk_dir_name = f"chunk-{chunk_idx:03d}"
                     
@@ -370,11 +372,20 @@ class LeRobotMergerV21:
                                     target_video = target_video_dir / f"episode_{new_ep_idx:06d}.mp4"
                                     shutil.copy2(src_video, target_video)
                     
+                    # 🔧 获取 description
+                    description = ""
+                    episodes = self._load_episodes(src_path)
+                    for info in episodes:
+                        if info.get('episode_index') == original_ep_idx:
+                            description = info.get('description')
+                            break
+
                     # episodes.jsonl 包含 episode_index, num_frames, task_index
                     episode_meta.append({
                         'episode_index': new_ep_idx,
                         'num_frames': len(df),
                         'task_index': new_task_idx,
+                        'description': description
                     })
         
         return episode_meta
@@ -395,11 +406,22 @@ class LeRobotMergerV21:
         stats_path = dataset_path / "meta" / "episodes_stats.jsonl"
         stats = []
         if stats_path.exists():
-            with open(stats_path, 'r') as f:
+            with open(stats_path, 'r', encoding='utf-8') as f:
                 for line in f:
                     if line.strip():
                         stats.append(json.loads(line.strip()))
         return stats
+    
+    def _load_episodes(self, dataset_path: Path) -> List[Dict]:
+        """加载 episodes.jsonl"""
+        episodes_path = dataset_path / "meta" / "episodes.jsonl"
+        episodes = []
+        if episodes_path.exists():
+            with open(episodes_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    if line.strip():
+                        episodes.append(json.loads(line.strip()))
+        return episodes
     
     def _save_info(self, meta_dir: Path, dataset_infos: List[Dict], 
                all_video_keys: Set[str]):
@@ -420,19 +442,20 @@ class LeRobotMergerV21:
             "video_path": video_path_template,  # ✅ 字符串，不是字典
         }
         
-        with open(meta_dir / "info.json", 'w') as f:
-            json.dump(new_info, f, indent=2)
+        with open(meta_dir / "info.json", 'w', encoding='utf-8') as f:
+            json.dump(new_info, f, indent=2, ensure_ascii=False)
     
     def _save_episodes_jsonl(self, meta_dir: Path, episode_meta: List[Dict]):
         """保存 episodes.jsonl，包含 task_index"""
-        with open(meta_dir / "episodes.jsonl", 'w') as f:
+        with open(meta_dir / "episodes.jsonl", 'w', encoding='utf-8') as f:
             for meta in episode_meta:
                 entry = {
                     "episode_index": meta['episode_index'],
                     "num_frames": meta['num_frames'],
                     "task_index": meta['task_index'],
+                    "description": meta['description']
                 }
-                f.write(json.dumps(entry) + '\n')
+                f.write(json.dumps(entry, ensure_ascii=False) + '\n')
     
     def _save_tasks_jsonl(self, meta_dir: Path, tasks: List[Dict]):
         """保存 tasks.jsonl，使用标准 task 字段"""
@@ -442,7 +465,7 @@ class LeRobotMergerV21:
                 "task": "Merged dataset task",
             }]
         
-        with open(meta_dir / "tasks.jsonl", 'w') as f:
+        with open(meta_dir / "tasks.jsonl", 'w', encoding='utf-8') as f:
             for task in tasks:
                 # 如果有 task_description 字段，改为 task
                 if 'task_description' in task and 'task' not in task:
@@ -451,13 +474,13 @@ class LeRobotMergerV21:
                 # 确保 task 字段存在
                 if 'task' not in task:
                     task['task'] = "Unknown task"
-                f.write(json.dumps(task) + '\n')
+                f.write(json.dumps(task, ensure_ascii=False) + '\n')
     
     def _save_episode_stats(self, meta_dir: Path, stats: List[Dict]):
         """保存 episodes_stats.jsonl（已更新 episode_index）"""
-        with open(meta_dir / "episodes_stats.jsonl", 'w') as f:
+        with open(meta_dir / "episodes_stats.jsonl", 'w', encoding='utf-8') as f:
             for stat in stats:
-                f.write(json.dumps(stat) + '\n')
+                f.write(json.dumps(stat, ensure_ascii=False) + '\n')
 
 
 def merge_lerobot(params):
@@ -490,6 +513,7 @@ def merge_lerobot(params):
     
     # 是否覆盖已有输出
     OVERWRITE = True
+    log = MemoryLog() 
     # =============================================
     try:
         # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
@@ -497,7 +521,7 @@ def merge_lerobot(params):
             "c_renwuzhuangtai": 2
         }
         repoOther.update_merge_task_status(taskId, param)
-        merger = LeRobotMergerV21()
+        merger = LeRobotMergerV21(log)
         merger.merge_datasets(
             dataset_paths=DATASET_PATHS,
             output_path=OUTPUT_PATH,

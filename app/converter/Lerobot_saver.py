@@ -15,6 +15,8 @@ import cv2
 import logging
 import shutil
 
+from app.constants import TopicType
+
 def compute_aggregated_stats_from_df(df):
     images_stats = {}
     for col in df.columns:
@@ -179,195 +181,19 @@ class LerobotSaver:
         (self.output_dir / "meta").mkdir(exist_ok=True)
         (self.output_dir / "videos").mkdir(exist_ok=True)
 
-
-    def save(self):
-        """保存为 LeRobot 格式"""
-        logging.info("正在保存Lerobot数据集...")
+    def topic_to_feature(self, topic_name):
         feature_config = self.config["feature"]
-        # camera name mapping
-        idx = 0
-        camera_names = {}
-        for key, value in feature_config.items():
-            if "image" in value:
-                camera_names[key] = f"camera{idx}"
-                idx = idx + 1
-        # 收集feature信息
-        feature = self.create_feature(feature_config, camera_names)
-        
-        # 为每个 episode 创建数据文件
-        total_episodes = len(self.episodes)
-        chunks_size = 1000
-        total_chunks = (total_episodes + chunks_size - 1) // chunks_size
-        total_videos = 0
-
-        episode_stats = []
-        
-        global_index_counter = 0
-        for idx, episode in enumerate(self.episodes):
-            #创建chunk文件夹
-            if idx % chunks_size == 0:
-                chunk_idx = idx // chunks_size
-                chunk_data_dir = self.output_dir / "data" / f"chunk-{chunk_idx:03d}"
-                chunk_data_dir.mkdir(parents=True, exist_ok=True)
-                chunk_video_dir = self.output_dir / "videos" / f"chunk-{chunk_idx:03d}"
-                chunk_video_dir.mkdir(parents=True, exist_ok=True)
-                for camera_name in camera_names.values():
-                    (chunk_video_dir / f"observation.images.{camera_name}").mkdir(parents=True, exist_ok=True)
-
-            is_last = (idx == total_episodes - 1)
-            # 保存图像视频
-            df_images = pd.DataFrame()
-            for topic_name, images in episode["images"].items():
-                if images:
-                    camera_name = camera_names[topic_name]
-                    video_path = chunk_video_dir / f"observation.images.{camera_name}" / f"episode_{episode['index']:06d}.mp4"
-                    fps = self.config.get('sampling_freq', 30)
-                    self._save_video(images, str(video_path), fps)
-                    total_videos = total_videos + 1
-                    df_image = pd.DataFrame({
-                        f'observation.{camera_name}': images
-                    })
-                    df_images = pd.concat([df_images, df_image], axis=1)
-            
-            # 保存状态和动作到 parquet
-            num_frames = len(episode['timestamps'])
-            
-            df_common = pd.DataFrame({
-                'timestamp': episode['timestamps'],
-                'frame_index': np.arange(num_frames),
-                'index': np.arange(global_index_counter, global_index_counter + num_frames, dtype=np.int64),
-                'episode_index': episode['index'],
-                'task_index': 0
-            })
-
-            # 其他主题数据
-            other_data = episode['data']
-            # 状态
-            state_topic = self.config.get('state_topic')
-            states = other_data[state_topic]
-            df_state = pd.DataFrame(states)
-            new_col = []
-            for col in df_state.columns:
-                if col in ["position", "positions"]:
-                    new_col.append(f"observation.state")
-                else:
-                    new_col.append(f"observation.state.{col}")
-                
-            df_state.columns = new_col
-            
-            
-            # 行为
-            action_topic = self.config.get('action_topic')
-            actions = other_data[action_topic]
-            df_action = pd.DataFrame(actions)
-            new_col = []
-            for col in df_action.columns:
-                if col in ["position", "positions"]:
-                    new_col.append(f"action")
-                else:
-                    new_col.append(f"action.{col}")
-            df_action.columns = new_col
-            
-            df = pd.concat([df_common, df_state, df_action], axis=1)
-            # all_data.append(pd.concat([df_state, df_action], axis=1))
-            # df_stats = pd.concat([df_state, df_action], axis=1)
-            
-            images_stats = compute_aggregated_stats_from_df(df_images)
-            other_stats = cal_episode_stats(df)
-            images_stats.update(other_stats)
-            episode_stats.append({
-                "episode_index": episode['index'],
-                "stats": images_stats
-            })
-            
-            # 添加 next.done 字段（标记 episode 结束）
-            # 最后一帧为 True，其他为 False
-            done_flags = np.zeros(num_frames, dtype=bool)
-            if is_last and num_frames > 0:
-                done_flags[-1] = True  # 最后一个 episode 的最后一帧
-            df['next.done'] = done_flags
-            
-            # 更新全局索引计数器
-            global_index_counter += num_frames
-            
-            df.to_parquet(chunk_data_dir / f"episode_{episode['index']:06d}.parquet")
-        
-        # df_all = pd.concat(all_data, ignore_index=True)
+        info = feature_config[topic_name]
+        name = topic_name.lstrip("/").replace("/", "_")
+        if info["type"] == TopicType.STATE:
+            feature_name = f"observation.state.{name}"
+        elif info["type"] == TopicType.ACTION:   
+            feature_name = f"observation.action.{name}"
+        elif info["type"] == TopicType.IMAGE:
+            feature_name = f"observation.images.{name}"
+        return feature_name
     
-        # stats_list = []
-        # for col in df_all.columns:
-        #     if df_all[col].dtype == 'object' and isinstance(df_all[col].iloc[0], (np.ndarray, list)):
-        #         # 多维特征（如 action, state）
-        #         values = np.vstack(df_all[col].values)
-        #         stats_list.append({
-        #             'feature_name': col,
-        #             'mean': float(np.mean(values)),
-        #             'std': float(np.std(values)),
-        #             'min': float(np.min(values)),
-        #             'max': float(np.max(values))
-        #         })
-        #     else:
-        #         # 标量特征（如 timestamp）
-        #         stats_list.append({
-        #             'feature_name': col,
-        #             'mean': float(df_all[col].mean()),
-        #             'std': float(df_all[col].std()),
-        #             'min': float(df_all[col].min()),
-        #             'max': float(df_all[col].max())
-        #         })
-        
-        # # with open('meta/episodes_stats.jsonl', 'w') as f:
-        # with open(self.output_dir / "meta" / "episodes_stats.jsonl", 'w', encoding='utf-8') as f:
-        #     for stat in stats_list:
-        #         f.write(json.dumps(stat) + '\n')
-        
-        # 保存episode_stats
-        with open(self.output_dir / "meta" / "episodes_stats.jsonl", 'w', encoding='utf-8') as f:
-            for stat in episode_stats:
-                f.write(json.dumps(stat) + '\n')
-
-        # 保存task
-        task_info = self.config["task_info"]
-        total_tasks = 1
-        with open(self.output_dir / "meta" / "tasks.jsonl", 'w', encoding='utf-8') as f:
-            # for idx, episode in enumerate(self.config["tasks"]):
-            #     f.write(f'{{"task_index": {idx}, "task": "{episode['description']}"}}\n')
-            f.write(f'{{"task_index": 0, "task": "{task_info['task']}"}}\n')
-
-        # 保存episodes
-        with open(self.output_dir / "meta" / "episodes.jsonl", 'w', encoding='utf-8') as f:
-            for idx, episode in enumerate(self.episodes):
-                num_frames = len(episode['timestamps'])
-                f.write(f'{{"episode_index": {idx}, "length": "{num_frames}", "task_index": 0 }}\n')
-
-        
-        # 保存 meta 信息
-        splits = f"0:{total_episodes}"
-        meta_info = {
-            "codebase_version": "v2.1",
-            "robot_type": "aloha",
-            "fps": self.config.get('sampling_freq', 30),
-            "total_episodes": len(self.episodes),
-            "total_frames": sum(len(e['timestamps']) for e in self.episodes),
-            "total_tasks": total_tasks,
-            "total_chunks": total_chunks,
-            "chunks_size": chunks_size,
-            "total_videos": total_videos,
-            "splits": {
-                "train": splits
-            },
-            "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
-            "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
-        }
-        
-        meta_info["features"] = feature
-        with open(self.output_dir / "meta" / "info.json", 'w', encoding='utf-8') as f:
-            json.dump(meta_info, f, indent=2)
-
-        logging.info(f"数据集已保存到: {self.output_dir}")
-
-    
-    def create_feature(self, feature_config, camera_names) -> Dict[str, Any]:
+    def create_feature(self, feature_config) -> Dict[str, Any]:
         """
         Args:
             robot_type: 机器人类型标识
@@ -402,41 +228,159 @@ class LerobotSaver:
                 "info": None
             }
         }
-        
-        # state
-        state_topic = self.config.get('state_topic')
-        if state_topic in feature_config:
-            for field, value in feature_config[state_topic].items():
-                if field in ["position", "positions"]:
-                    feat_name = f"observation.state"
-                else:
-                    feat_name = f"observation.state.{field}"
-                features[feat_name] = value
-        
-        # action
-        state_topic = self.config.get('action_topic')
-        if state_topic in feature_config:
-            for field, value in feature_config[state_topic].items():
-                if field in ["position", "positions"]:
-                    feat_name = f"action"
-                else:
-                    feat_name = f"action.{field}"
-                features[feat_name] = value
 
-        # for camera in self.config.get('cameras', []):
-        #     name = camera['name']
-        #     camera_topic = camera['topic']
-        #     if camera_topic in feature_config:
-        #         feat_name = f"observation.images.{name}"
-        #         features[feat_name] = feature_config[camera_topic]
+        for topic_name, info in feature_config.items():
+            fields = info["feature"]
+            feature_name = self.topic_to_feature(topic_name)
+            if info["type"] == TopicType.IMAGE:
+                features[feature_name] = fields["image"]
+            else:
+                for field, value in fields.items():
+                    feature_name_field = f"{feature_name}.{field}"
+                    features[feature_name_field] = value
 
-        for topic_image, name in camera_names.items():
-            feat_name = f"observation.images.{name}"
-            feature = feature_config[topic_image]["image"]
-            features[feat_name] = feature
-        
         return features
     
+
+    def save(self):
+        """保存为 LeRobot 格式"""
+        logging.info("正在保存Lerobot数据集...")
+        feature_config = self.config["feature"]
+        
+        # 收集feature信息
+        feature = self.create_feature(feature_config)
+        # 为每个 episode 创建数据文件
+        total_episodes = len(self.episodes)
+        chunks_size = 1000
+        total_chunks = (total_episodes + chunks_size - 1) // chunks_size
+        total_videos = 0
+
+        episode_stats = []
+        
+        global_index_counter = 0
+        for idx, episode in enumerate(self.episodes):
+            #创建chunk文件夹
+            if idx % chunks_size == 0:
+                chunk_idx = idx // chunks_size
+                chunk_data_dir = self.output_dir / "data" / f"chunk-{chunk_idx:03d}"
+                chunk_data_dir.mkdir(parents=True, exist_ok=True)
+                chunk_video_dir = self.output_dir / "videos" / f"chunk-{chunk_idx:03d}"
+                chunk_video_dir.mkdir(parents=True, exist_ok=True)
+                
+
+            is_last = (idx == total_episodes - 1)
+            # 保存图像视频
+            df_images = pd.DataFrame()
+            for topic_name, images in episode["images"].items():
+                if images:
+                    camera_name = topic_name.lstrip("/").replace("/", "_")
+                    video_path = chunk_video_dir / f"observation.images.{camera_name}" 
+                    if not video_path.exists():
+                        video_path.mkdir(parents=True, exist_ok=True)
+
+                    video_file = video_path / f"episode_{episode['index']:06d}.mp4"
+                    fps = self.config.get('sampling_freq', 30)
+                    self._save_video(images, str(video_file), fps)
+                    total_videos = total_videos + 1
+                    df_image = pd.DataFrame({
+                        f'observation.{camera_name}': images
+                    })
+                    df_images = pd.concat([df_images, df_image], axis=1)
+            
+            # 保存状态和动作到 parquet
+            num_frames = len(episode['timestamps'])
+            
+            df_common = pd.DataFrame({
+                'timestamp': episode['timestamps'],
+                'frame_index': np.arange(num_frames),
+                'index': np.arange(global_index_counter, global_index_counter + num_frames, dtype=np.int64),
+                'episode_index': episode['index'],
+                'task_index': 0
+            })
+
+            # 其他主题数据
+            other_data = episode['data']
+            
+            df_other_data = [df_common]
+            for topic_name, data in other_data.items():
+                df_topic = pd.DataFrame(data)
+                feature_name = self.topic_to_feature(topic_name)
+                new_col = []
+                for col in df_topic.columns:
+                    new_col.append(f"{feature_name}.{col}")
+                    
+                df_topic.columns = new_col
+                df_other_data.append(df_topic)
+
+            df = pd.concat(df_other_data, axis=1)
+            
+            images_stats = compute_aggregated_stats_from_df(df_images)
+            other_stats = cal_episode_stats(df)
+            images_stats.update(other_stats)
+            episode_stats.append({
+                "episode_index": episode['index'],
+                "stats": images_stats
+            })
+            
+            # 添加 next.done 字段（标记 episode 结束）
+            # 最后一帧为 True，其他为 False
+            done_flags = np.zeros(num_frames, dtype=bool)
+            if is_last and num_frames > 0:
+                done_flags[-1] = True  # 最后一个 episode 的最后一帧
+            df['next.done'] = done_flags
+            
+            # 更新全局索引计数器
+            global_index_counter += num_frames
+            
+            df.to_parquet(chunk_data_dir / f"episode_{episode['index']:06d}.parquet")
+        
+        
+        # 保存episode_stats
+        with open(self.output_dir / "meta" / "episodes_stats.jsonl", 'w', encoding='utf-8') as f:
+            for stat in episode_stats:
+                f.write(json.dumps(stat) + '\n')
+
+        # 保存task
+        task_info = self.config["task_info"]
+        total_tasks = 1
+        with open(self.output_dir / "meta" / "tasks.jsonl", 'w', encoding='utf-8') as f:
+            # for idx, episode in enumerate(self.config["tasks"]):
+            #     f.write(f'{{"task_index": {idx}, "task": "{episode['description']}"}}\n')
+            f.write(f'{{"task_index": 0, "task": "{task_info['task']}"}}\n')
+
+        # 保存episodes
+        with open(self.output_dir / "meta" / "episodes.jsonl", 'w', encoding='utf-8') as f:
+            for idx, episode in enumerate(self.episodes):
+                num_frames = len(episode['timestamps'])
+                description = episode['description']
+                f.write(f'{{"episode_index": {idx}, "description": "{description}", "length": {num_frames}, "task_index": 0 }}\n')
+
+        
+        # 保存 meta 信息
+        splits = f"0:{total_episodes}"
+        meta_info = {
+            "codebase_version": "v2.1",
+            "robot_type": "aloha",
+            "fps": self.config.get('sampling_freq', 30),
+            "total_episodes": len(self.episodes),
+            "total_frames": sum(len(e['timestamps']) for e in self.episodes),
+            "total_tasks": total_tasks,
+            "total_chunks": total_chunks,
+            "chunks_size": chunks_size,
+            "total_videos": total_videos,
+            "splits": {
+                "train": splits
+            },
+            "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+            "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
+        }
+        
+        meta_info["features"] = feature
+        with open(self.output_dir / "meta" / "info.json", 'w', encoding='utf-8') as f:
+            json.dump(meta_info, f, indent=2)
+
+        logging.info(f"数据集已保存到: {self.output_dir}")
+
     
     def _save_video(self, images: List[np.ndarray], output_path: str, fps):
         """保存图像列表为视频文件"""

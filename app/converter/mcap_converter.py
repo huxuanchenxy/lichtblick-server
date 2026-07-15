@@ -17,6 +17,7 @@ import cv2
 from io import BytesIO
 import logging
 import shutil
+import re
 
 # MCAP 相关库
 from mcap.reader import make_reader
@@ -25,14 +26,17 @@ from mcap_ros2.decoder import DecoderFactory
 from mcap_ros1.decoder import DecoderFactory as ROS1DecoderFactory
 from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 
+from app.constants import TopicType
 from app.utils.memory_log import MemoryLog
 from app.repos import OtherRepo
+from app.constants import ConvertStatus
 # from .download import download_file, upload_file, get_cache_path
 from app.utils.download_minio import download_file_width_cache, upload_file
 from app.utils.utils import create_annotation_json, create_robot_config
 from .Lerobot_saver import LerobotSaver
 from .Hdf5_saver import Hdf5Saver
 from .time_aligner import TimeAligner
+
 
 repoOther = OtherRepo()
 
@@ -70,6 +74,12 @@ def decode_image(msg):
             img_bgr = img_array.reshape(msg.height, msg.width, 3)
         elif msg.encoding == 'mono8':
             img_bgr = img_array.reshape(msg.height, msg.width)
+        elif msg.encoding == '16UC1':
+            # img_bgr = img_array.reshape(msg.height, msg.width, 2)
+            img_16u = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.width)
+            # 转为8位显示
+            img_8u = (img_16u >> 8).astype(np.uint8)  # 取高8位
+            img_bgr = cv2.cvtColor(img_8u, cv2.COLOR_GRAY2BGR)
         else:
             return None
         
@@ -78,7 +88,7 @@ def decode_image(msg):
     else:
         raise TypeError(f"不支持的消息类型: {type(msg)}")
 
-def extract_feature_field(msg, field, names, features):
+def extract_feature_common(msg, field, names, features):
     value = getattr(msg, field)
     if len(value) > 0:
         features[field] = {
@@ -86,44 +96,84 @@ def extract_feature_field(msg, field, names, features):
             "shape": [len(value)],
             "names": names
         }
-def extract_feature(msg, config):
-    msg_type = get_message_type(msg)
-    features = {}
-    if msg_type == 'JointState':
-        names = msg.name
-
-        extract_feature_field(msg, "position", names, features)
-        extract_feature_field(msg, "velocity", names, features)
-        extract_feature_field(msg, "effort", names, features)
-
-    elif msg_type == 'JointTrajectory':
-        names = msg.joint_names
-        msg = msg.points[0]
-        extract_feature_field(msg, "positions", names, features)
-        extract_feature_field(msg, "velocities", names, features)
-        extract_feature_field(msg, "accelerations", names, features)
-        extract_feature_field(msg, "effort", names, features)
-        # breakpoint()
-        # duration = msg.time_from_start
-        # total_seconds = duration.sec + duration.nanosec / 1e9
-        # features["time_from_start"] = {
-        #     "dtype": "float32",
-        #     "shape": [1]
-        # }
-        
-    elif msg_type in ['CompressedImage', "Image"] :
-        img = decode_image(msg)
-        if img is not None:
-            h, w, c = img.shape
-            w = config.get('image_width', 640)
-            h = config.get('image_height', 480)
-            features["image"] = {
-                "dtype": "video",
-                "shape": [h, w, c],  # 默认尺寸
-                "info": None
-            }
-    return features
+def extract_ros2_field(msg, field_path: str):
+        fields = field_path.split('.')
+        current = msg
+        for field in fields:
+            if hasattr(current, field):
+                current = getattr(current, field)
+            else:
+                return None
+        return current
     
+def extract_data_common(msg, fields):
+    data = {}
+    for field in fields.keys():
+        values = extract_ros2_field(msg, field)
+        if values and len(values) > 0:
+            data[field] = np.array(values, dtype=np.float32)
+            # data[key] = np.full(len(joint_names), np.nan, dtype=np.float32)
+    return data
+
+def extract_feature_PoseStamped(features):
+    # 提取位置
+    features['position'] = {
+        "dtype": "float32",
+        "shape": [3],
+        "names": ['x', 'y', 'z']
+    }
+    # 提取四元数
+    features['orientation'] = {
+        "dtype": "float32",
+        "shape": [4],
+        "names": ['qx', 'qy', 'qz', 'qw']
+    }
+    
+    return features
+
+def extract_data_PoseStamped(msg):
+    data = {}
+    # 提取位置
+    position = msg.pose.position
+    values = [position.x, position.y, position.z]
+    data['position'] = np.array(values, dtype=np.float32)
+
+    # 提取四元数
+    orientation = msg.pose.orientation
+    values = [orientation.x, orientation.y, orientation.z, orientation.w]
+    data['orientation'] = np.array(values, dtype=np.float32)
+
+    return data
+
+def extract_feature_TwistStamped(features):
+    features['linear'] = {
+        "dtype": "float32",
+        "shape": [3],
+        "names": ['vx', 'vy', 'vz']
+    }
+    
+    # 2. 提取角速度 (angular velocity)
+    features['angular'] = {
+        "dtype": "float32",
+        "shape": [3],
+        "names": ['wx', 'wy', 'wz']
+    }
+
+def extract_data_TwistStamped(msg):
+    data = {}
+    # 线性速度
+    linear = msg.twist.linear
+    values = [linear.x, linear.y, linear.z]
+    data['linear'] = np.array(values, dtype=np.float32)
+
+    # 提取角速度
+    angular = msg.twist.angular
+    values = [angular.x, angular.y, angular.z]
+    data['angular'] = np.array(values, dtype=np.float32)
+
+    return data
+
+
 class McapDataProcess:
     def __init__(self, 
                  mcap_path: str, robot_config: Dict[str, Any], marks, log):
@@ -132,37 +182,100 @@ class McapDataProcess:
         self.marks = marks
         self.log = log
     
+    def get_topic_type_feature(self, topic_name, msg):
+        """
+        判断topic类型，0: 未知， 1: state, 2: action, 3: image
+        """
+        topic_type = TopicType.UNKONWN
+        state_topic = self.config.get('state_topic', [])
+        if len(state_topic) == 0:
+            find = re.search("joint_states", topic_name, re.IGNORECASE)
+            if find:
+                topic_type = TopicType.STATE
+        else:
+            exists = any(item['name'] == topic_name for item in state_topic)
+            if exists:
+                topic_type = TopicType.STATE
+        
+        action_topic = self.config.get('action_topic', [])    
+        if len(action_topic) == 0:
+            find = re.search("joint_cmd", topic_name, re.IGNORECASE)
+            if find:
+                topic_type = TopicType.ACTION
+        else:
+            exists = any(item['name'] == topic_name for item in action_topic)
+            if exists:
+                topic_type = TopicType.ACTION
+
+        msg_type = get_message_type(msg)
+        if msg_type in ['CompressedImage', "Image"] :
+            topic_type = TopicType.IMAGE
+        
+        features = {}
+        if topic_type == TopicType.UNKONWN:
+            return (topic_type, features)
+        if msg_type == 'JointState':
+            names = msg.name
+
+            extract_feature_common(msg, "position", names, features)
+            extract_feature_common(msg, "velocity", names, features)
+            extract_feature_common(msg, "effort", names, features)
+
+        elif msg_type == 'JointTrajectory':
+            names = msg.joint_names
+            msg = msg.points[0]
+            extract_feature_common(msg, "positions", names, features)
+            extract_feature_common(msg, "velocities", names, features)
+            extract_feature_common(msg, "accelerations", names, features)
+            extract_feature_common(msg, "effort", names, features)
+        elif msg_type == 'PoseStamped':
+            extract_feature_PoseStamped(features)
+        elif msg_type == 'TwistStamped':
+            extract_feature_TwistStamped(features)
+        elif msg_type in ['CompressedImage', "Image"] :
+            img = decode_image(msg)
+            if img is not None:
+                h, w, c = img.shape
+                w = self.config.get('image_width', 640)
+                h = self.config.get('image_height', 480)
+                features["image"] = {
+                    "dtype": "video",
+                    "shape": [h, w, c],  # 默认尺寸
+                    "info": None
+                }
+        else:
+            self.log.info(f"不支持消息类型：{msg_type}。不导出主题{topic_name}")
+        return (topic_type, features)
+
     def read_mcap_file(self) -> Dict[str, List]:
         with open(self.mcap_path, "rb") as f:
             data = f.read()
         reader = make_reader(BytesIO(data), decoder_factories=[ROS2DecoderFactory(), ROS1DecoderFactory()])
         
-        # topics = []
-        # state_topic = self.config.get('state_topic')
-        # topics.append(state_topic)
-        # action_topic = self.config.get('action_topic')
-        # topics.append(action_topic)
-        # for camera in self.config.get('cameras', []):
-        #     camera_topic = camera['topic']
-        #     topics.append(camera_topic)
         topic_data = {}
-        self.topic_feature = {}
+        topic_feature = {}
         for schema, channel, message, ros_msg in reader.iter_decoded_messages():
             # print(f"{channel.topic} {schema.name} [{message.log_time}]: {ros_msg}")
             topic_name = channel.topic
-            # if topic_name not in topics:
-            #     continue
             if topic_name not in topic_data:
-                topic_data[topic_name] = []
-                self.topic_feature[topic_name] = extract_feature(ros_msg, self.config)
-            
+                topic_type, feature = self.get_topic_type_feature(topic_name, ros_msg)
+                if topic_type != TopicType.UNKONWN and feature :
+                    topic_data[topic_name] = []
+                    topic_feature[topic_name] = {
+                        "type": topic_type,
+                        "feature": feature
+                    }
+            # 过滤未知的消息
+            if topic_name not in topic_data:
+                continue
+
             # 存储消息和时间戳
             timestamp_sec = message.log_time / 1e9  # 纳秒转秒
-            # ros_msg["messageType"] = msg_type
             topic_data[topic_name].append({
                 'timestamp': timestamp_sec,
                 'data': ros_msg
             })
+        self.topic_feature = topic_feature
         return topic_data
     
     def align_timestamps(self, topic_data: Dict[str, List]) -> List[Dict]:
@@ -252,17 +365,7 @@ class McapDataProcess:
         
         return episodes
 
-    def extract_ros2_field(self, msg, field_path: str):
-        """
-        从 ROS 2 消息中提取嵌套字段
-        
-        Args:
-            msg: ROS 2 消息对象
-            field_path: 字段路径，如 "position" 或 "angular.position"
-        
-        Returns:
-            字段值
-        """
+    def extract_ros2_field1(self, msg, field_path: str):
         fields = field_path.split('.')
         current = msg
         for field in fields:
@@ -272,60 +375,13 @@ class McapDataProcess:
                 return None
         return current
     
-    def parse_message2(self, msg, prefix) -> np.ndarray:
-        msg_type = get_message_type(msg)
+    def parse_message1(self, msg, feature) -> np.ndarray:
         data = {}
-        if msg_type == 'JointState':
-            data['names'] = msg.name
-            key = f"{prefix}"
-            data[key] = np.array(msg.position, dtype=np.float32)
-            if len(msg.velocity) > 0:
-                key = f"{prefix}.velocity"
-                data[key] = np.array(msg.velocity, dtype=np.float32)
-            if len(msg.effort) > 0:
-                key = f"{prefix}.effort"
-                data[key] = np.array(msg.effort, dtype=np.float32)
-            
-        elif msg_type == 'JointTrajectory':
-            joint_names = msg.joint_names
-            data[f"{prefix}.joint_names"] = joint_names
-            fields = ["positions", "velocities", "accelerations", "effort"]
-            if len(msg.points) > 0:
-                point = msg.points[0]
-                data['names'] = msg.joint_names
-                key = f"{prefix}"
-                data[key] = np.array(msg.positions, dtype=np.float32)
-                
-                if len(msg.velocities) > 0:
-                    key = f"{prefix}.velocity"
-                    data[key] = np.array(msg.velocities, dtype=np.float32)
-                if len(msg.accelerations) > 0:
-                    key = f"{prefix}.acceleration"
-                    data[key] = np.array(msg.accelerations, dtype=np.float32)
-                if len(msg.effort) > 0:
-                    key = f"{prefix}.effort"
-                    data[key] = np.array(msg.effort, dtype=np.float32)
-        else:
-            # 尝试直接提取数字值
-            self.log.info(f"未能解析消息类型{msg_type}")
-        
-        return data
-    
-
-    def parse_message(self, msg, feature) -> np.ndarray:
-        msg_type = get_message_type(msg)
-        data = {}
-        if msg_type == 'JointTrajectory':
-            msg = msg.points[0]
-        if hasattr(msg, 'points'):
-            # msg = getattr(msg, field)
-            msg = msg.points[0]
         for field in feature.keys():
             values = self.extract_ros2_field(msg, field)
             if values and len(values) > 0:
                 data[field] = np.array(values, dtype=np.float32)
                 # data[key] = np.full(len(joint_names), np.nan, dtype=np.float32)
-        
         return data
     
         
@@ -343,7 +399,7 @@ class McapDataProcess:
         _, jpeg_data = cv2.imencode('.jpg', img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
         return jpeg_data
     
-    def process_episode(self, episode_frames: List[Dict], episode_idx: int) -> Episode:
+    def process_episode(self, episode_frames: List[Dict], episode_idx: int):
         """
         处理单个 episode，提取状态、动作和图像
         
@@ -358,10 +414,11 @@ class McapDataProcess:
 
             for topic, msg in frame.items():
                 topic_feature = self.topic_feature.get(topic)
+                
                 if not topic_feature:
                     continue
                 
-                if "image" in topic_feature:
+                if topic_feature["type"] == TopicType.IMAGE:
                     if topic not in images_dict:
                         images_dict[topic] = []
                     width = self.config.get('image_width', 640)
@@ -371,8 +428,20 @@ class McapDataProcess:
                 else:
                     if topic not in data_dict:
                         data_dict[topic] = []
-                    data = self.parse_message(msg, topic_feature)
+
+                    msg_type = get_message_type(msg)
+                    data = None
+                    if msg_type == 'JointState':
+                        fields = topic_feature["feature"]
+                        data = extract_data_common(msg, fields)
+                    elif msg_type == 'JointTrajectory':
+                        data = extract_data_common(msg.points[0], fields)
+                    elif msg_type == "PoseStamped":
+                        data = extract_data_PoseStamped(msg)
+                    elif msg_type == 'TwistStamped':
+                        data = extract_data_TwistStamped(msg)
                     data_dict[topic].append(data)
+
         
         return {
             "index": episode_idx,
@@ -384,13 +453,6 @@ class McapDataProcess:
     def process(self):
         # 1. 读取 MCAP 文件
         topic_data = self.read_mcap_file()
-        state_topic = self.config.get('state_topic')
-        action_topic = self.config.get('action_topic')
-        if state_topic not in topic_data or action_topic not in topic_data:
-            raise ValueError(f"不包含状态{state_topic}或行为{action_topic}")
-
-        # 2. 帧对齐
-        # aligned_frames = self.align_timestamps(topic_data)
 
         sampling_freq = self.config.get('sampling_freq', 30)  # 默认 30 Hz
         aligner = TimeAligner(
@@ -406,13 +468,16 @@ class McapDataProcess:
         self.log.info(f"共 {total} 个 episodes")
         # 4. 处理每个 episode
         episodes_processed = []
+        
         for idx, episode in enumerate(episodes):
             episode_frames = episode['frames']
+            description = episode["description"]
             if len(episode_frames) == 0:
                 self.log.info(f"跳过 Episode {idx + 1}/{total} 此episode没有数据...")
                 continue
             self.log.info(f"处理 Episode {idx + 1}/{total} ...")
             episode_processed = self.process_episode(episode_frames, idx)
+            episode_processed["description"] = description
             episodes_processed.append(episode_processed)
         return episodes_processed
 
@@ -425,12 +490,11 @@ def mcap_convert(params):
     object_name = params["object_name"]
     tasktype = params["tasktype"]
     log = MemoryLog() 
-    
-    # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
-    repoOther.update_task_status(taskid, 2);
-    
-    log.info(f"开始转换：{bucket_name}/{object_name}")
     try:
+         # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
+        repoOther.update_task_status(taskid, ConvertStatus.PROCESSING);
+        log.info(f"开始转换：{bucket_name}/{object_name}")
+
         file_path = download_file_width_cache(bucket_name, object_name)
         annotation = create_annotation_json(fileid)
         marks = []
@@ -450,6 +514,12 @@ def mcap_convert(params):
         # 创建机器人配置
         # breakpoint()
         config = create_robot_config(deviceid)
+        state_topic = config.get('state_topic', [])
+        action_topic = config.get('action_topic', [])
+        if len(state_topic) == 0:
+            log.info(f"没有配置state topic, 默认使用包含joint_states的主题")
+        if len(action_topic) == 0:
+            log.info(f"没有配置action topic, 默认使用包含joint_cmd的主题")
         
         config["task_info"] = {
             "task": annotation["task"],
@@ -468,8 +538,9 @@ def mcap_convert(params):
             hdf5 = Hdf5Saver(data_processed, output_dir, config)
             hdf5.save()
     except Exception as e:
-        repoOther.update_task_status(taskid, 4);
+        repoOther.update_task_status(taskid, ConvertStatus.FAILED);
         log.info(f"转换失败{file_path}. {e}")
+        repoOther.insert_log(taskid, log.get_logs())
         return
     # 上传
     log.info(f"开始上传：{file_path}")
@@ -478,8 +549,8 @@ def mcap_convert(params):
     new_filename = p.stem + ".tar.gz"
     new_object_name = str(p.parent / new_filename)
     position = upload_file(bucket_name, new_object_name, output_dir)
-    repoOther.update_task_status(taskid, 3);
+    repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);
     repoOther.insert_converted_file(userid, fileid, 2, position)
     log.info(f"任务完成：{bucket_name}/{new_object_name}")
-    print(log.get_logs())
+    repoOther.insert_log(taskid, log.get_logs())
 

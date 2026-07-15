@@ -1,6 +1,7 @@
 
 import logging
 from datetime import datetime
+import json
 
 class MemoryLog:
     def __init__(self):
@@ -21,4 +22,5 @@ class MemoryLog:
         self._log(message, "DEBUG")
     
     def get_logs(self):
-        return self.log_lines
+        content = json.dumps(self.log_lines)
+        return content

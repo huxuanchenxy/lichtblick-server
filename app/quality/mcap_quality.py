@@ -179,11 +179,12 @@ def macp_quality(params):
         result = checker.run(rules)
         status = QualityStatus.SUCCESS if result else QualityStatus.FAILED
         repoOther.update_quality_task_status(fileid, status);
-        print(log.get_logs())
+        repoOther.insert_log(fileid, log.get_logs())
         
     except Exception as e:
-        repoOther.update_quality_task_status(fileid, QualityStatus.FAILED);
         log.info(f"运行错误：{e}")
+        repoOther.update_quality_task_status(fileid, QualityStatus.FAILED);
+        repoOther.insert_log(fileid, log.get_logs())
 
 # rules = [
 #     {
