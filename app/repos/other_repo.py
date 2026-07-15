@@ -29,8 +29,44 @@ class OtherRepo:
         row = db.session.execute(sql_state_fields, {"datalistId": datalistId}).fetchone()
         # breakpoint()         
         return row
-      
     
+    def  get_LogById(self, shujuid):
+        sql_state_fields = text("""
+              SELECT c_rizhineirong FROM t_rizhi WHERE c_shujuid=:shujuid ;	           
+        """) 
+        row = db.session.execute(sql_state_fields, {"shujuid": shujuid}).fetchone()
+        # breakpoint()         
+        return row
+      
+    def insert_task(self, task_list):        
+        formatted_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        placeholders = []
+        all_params = []
+        for task in task_list:
+            guid = str(uuid.uuid4()).replace("-", "")
+            id_val = f"0001017-{guid}"
+            placeholders.append("(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
+            all_params.extend([
+                id_val,
+                formatted_date,
+                task["userid"],
+                task["userid"],
+                "0000022-00000000000000000000000000000001",
+                formatted_date,
+                task["userid"],
+                0,
+                task["tasktype"],
+                1,
+                task["fileid"]
+            ])
+
+            insert_sql = f"""
+                INSERT INTO t_shujuchulirenwu 
+                (shujuchulirenwuId, createdOn, createdBy, ownerUser, ownerDepartment, 
+                modifiedOn, modifiedBy, isDeleted, c_renwuleixing, c_renwuzhuangtai, c_wenjianid)
+                VALUES {",".join(placeholders)}
+            """
+        
     
     def get_Steps(self, taskId):
         sql_state_fields = text("""

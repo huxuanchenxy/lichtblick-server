@@ -2,7 +2,8 @@ import json
 import logging
 import time
 import threading
-
+import hashlib
+ 
 from flask import request
 from flask import Blueprint
 
@@ -16,6 +17,88 @@ from app.extensions import minio_client
 bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
+
+
+
+@bp.route('/getlog', methods=['GET'])
+def getLog():
+    data = None
+    code = 1
+    message = ""
+    try:
+        shujuid = request.args.get('shujuid')
+        print("shujuid:::",shujuid);
+        row = repo.get_LogById(shujuid)
+        data, = row
+        # print("data:::",data);        
+        code = 0
+    except Exception as e:
+        message = str(e)    
+    return {
+        "code": code,
+        "data":  data,
+        "message": message
+    }
+
+
+
+
+
+@bp.route('/assigntask', methods=['POST'])
+def assignTask():
+    data = None
+    code = 1
+    message = ""
+    try:
+        data_list = request.get_json()
+        print(data_list);
+        repo.insert_task(data_list)
+        
+        # for item in data_list:
+        #     #print(item["userid"], item["fileid"],item["tasktype"])
+        #     # userid= item["userid"]
+        #     # fileid= item["fileid"]
+        #     # tasktype =  item["tasktype"]
+        #     repo.insert_task(item)
+        #     pass;
+        code = 0
+        
+        
+    except Exception as e:
+        message = str(e)
+    
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
+
+
+
+
+
+
+@bp.route('/getmd5', methods=['POST'])
+@parse_params
+def getMd5():
+    data = None
+    code = 1
+    message = ""
+    try:
+        infos = request.params.get('infos', '')         
+        md5_hash = hashlib.md5(infos.encode()).hexdigest()
+        data = md5_hash
+        code = 0
+    except Exception as e:
+        message = str(e)
+    
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
 
 
 @bp.route('/getdatalist', methods=['GET'])
