@@ -32,7 +32,7 @@ class OtherRepo:
     
     def  get_LogById(self, shujuid):
         sql_state_fields = text("""
-              SELECT c_rizhineirong FROM t_rizhi WHERE c_shujuid=:shujuid ;	           
+              SELECT c_rizhineirong FROM t_rizhi WHERE c_shujuid=:shujuid  ORDER BY CreatedOn DESC LIMIT 1  ;	           
         """) 
         row = db.session.execute(sql_state_fields, {"shujuid": shujuid}).fetchone()
         # breakpoint()         
@@ -51,7 +51,7 @@ class OtherRepo:
                 formatted_date,
                 task["userid"],
                 task["userid"],
-                "0000022-00000000000000000000000000000001",
+                task["depid"],
                 formatted_date,
                 task["userid"],
                 0,
@@ -60,12 +60,22 @@ class OtherRepo:
                 task["fileid"]
             ])
 
-            insert_sql = f"""
-                INSERT INTO t_shujuchulirenwu 
-                (shujuchulirenwuId, createdOn, createdBy, ownerUser, ownerDepartment, 
-                modifiedOn, modifiedBy, isDeleted, c_renwuleixing, c_renwuzhuangtai, c_wenjianid)
-                VALUES {",".join(placeholders)}
-            """
+        insert_sql = f"""
+            INSERT INTO t_shujuchulirenwu 
+            (shujuchulirenwuId, createdOn, createdBy, ownerUser, ownerDepartment, 
+            modifiedOn, modifiedBy, isDeleted, c_renwuleixing, c_renwuzhuangtai, c_wenjianid)
+            VALUES {",".join(placeholders)}
+        """
+        conn =  db.session.connection().connection  # 获取原生连接对象
+        try:
+            with conn.cursor() as cur:
+                cur.execute(insert_sql, all_params)
+                # print("插入成功");
+            conn.commit()                
+        except Exception as e:
+            conn.rollback()               
+        finally:
+            conn.close()
         
     
     def get_Steps(self, taskId):

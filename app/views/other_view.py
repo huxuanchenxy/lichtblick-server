@@ -51,19 +51,9 @@ def assignTask():
     message = ""
     try:
         data_list = request.get_json()
-        print(data_list);
-        repo.insert_task(data_list)
-        
-        # for item in data_list:
-        #     #print(item["userid"], item["fileid"],item["tasktype"])
-        #     # userid= item["userid"]
-        #     # fileid= item["fileid"]
-        #     # tasktype =  item["tasktype"]
-        #     repo.insert_task(item)
-        #     pass;
-        code = 0
-        
-        
+        # print(data_list);
+        repo.insert_task(data_list) 
+        code = 0                
     except Exception as e:
         message = str(e)
     
