@@ -142,7 +142,7 @@ def macp_quality(params):
     try:
         repoOther.update_quality_task_status(fileid, QualityStatus.PROCESSING);
 
-        log.info(f"开始转换：{bucket_name}/{object_name}")
+        log.info(f"开始质检：{bucket_name}/{object_name}")
         file_path = download_file_width_cache(bucket_name, object_name)
         rules = [
             {
