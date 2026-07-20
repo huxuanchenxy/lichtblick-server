@@ -158,13 +158,72 @@ def macp_quality(params):
                         "value": 5,
                         "metric": "record_duration_sec",
                         "severity": "error"
-                    },
-                    {
+                    },{
+                        "op": ">=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "JointTrajectory"
+                        },
+                        "value": 5,
+                        "metric": "record_duration_sec",
+                        "severity": "error"
+                    },{
+                        "op": ">=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "PoseStamped"
+                        },
+                        "value": 5,
+                        "metric": "record_duration_sec",
+                        "severity": "error"
+                    },{
+                        "op": ">=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "TwistStamped"
+                        },
+                        "value": 5,
+                        "metric": "record_duration_sec",
+                        "severity": "error"
+                    }, {
                         "op": "<=",
                         "type": "numeric",
                         "scope": {
                             "type": "schema",
                             "pattern": "jointState"
+                        },
+                        "value": 5,
+                        "metric": "timestamp_monotonic_violations",
+                        "severity": "error"
+                    }, {
+                        "op": "<=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "JointTrajectory"
+                        },
+                        "value": 5,
+                        "metric": "timestamp_monotonic_violations",
+                        "severity": "error"
+                    }, {
+                        "op": "<=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "PoseStamped"
+                        },
+                        "value": 5,
+                        "metric": "timestamp_monotonic_violations",
+                        "severity": "error"
+                    }, {
+                        "op": "<=",
+                        "type": "numeric",
+                        "scope": {
+                            "type": "schema",
+                            "pattern": "TwistStamped"
                         },
                         "value": 5,
                         "metric": "timestamp_monotonic_violations",

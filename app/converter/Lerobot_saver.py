@@ -181,6 +181,11 @@ class LerobotSaver:
         (self.output_dir / "meta").mkdir(exist_ok=True)
         (self.output_dir / "videos").mkdir(exist_ok=True)
 
+    def get_topic_type(self, topic_name):
+        feature_config = self.config["feature"]
+        info = feature_config[topic_name]
+        return info["type"]
+
     def topic_to_feature(self, topic_name):
         feature_config = self.config["feature"]
         info = feature_config[topic_name]
@@ -188,7 +193,7 @@ class LerobotSaver:
         if info["type"] == TopicType.STATE:
             feature_name = f"observation.state.{name}"
         elif info["type"] == TopicType.ACTION:   
-            feature_name = f"observation.action.{name}"
+            feature_name = f"{name}"
         elif info["type"] == TopicType.IMAGE:
             feature_name = f"observation.images.{name}"
         return feature_name
@@ -234,10 +239,34 @@ class LerobotSaver:
             feature_name = self.topic_to_feature(topic_name)
             if info["type"] == TopicType.IMAGE:
                 features[feature_name] = fields["image"]
-            else:
+            elif info["type"] == TopicType.STATE:
                 for field, value in fields.items():
                     feature_name_field = f"{feature_name}.{field}"
                     features[feature_name_field] = value
+        # 合并action 
+        # features["action"] = {
+        #     "names": [],
+        #     ""
+        # }
+        all_names = []
+        shape = 0
+        
+        for topic_name, info in feature_config.items():
+            fields = info["feature"]
+            feature_name = self.topic_to_feature(topic_name)
+            if info["type"] == TopicType.ACTION:
+                # names = []
+                for field, value in fields.items():
+                    names = value["names"]
+                    result = [f'{feature_name}.{s}.{field}' for s in names]
+                    all_names.extend(result)
+                    shape = shape + value["shape"][0]
+
+        features["action"] = {
+            "dtype": "float32",
+            "shape": [shape],
+            "names": all_names
+        }
 
         return features
     
@@ -300,17 +329,37 @@ class LerobotSaver:
 
             # 其他主题数据
             other_data = episode['data']
-            
+            # state
             df_other_data = [df_common]
             for topic_name, data in other_data.items():
+                type = self.get_topic_type(topic_name)
+                if type != TopicType.STATE:
+                    continue
                 df_topic = pd.DataFrame(data)
                 feature_name = self.topic_to_feature(topic_name)
                 new_col = []
                 for col in df_topic.columns:
                     new_col.append(f"{feature_name}.{col}")
-                    
+                   
                 df_topic.columns = new_col
                 df_other_data.append(df_topic)
+            
+            # action 合并数据
+            df_actions = []
+            for topic_name, data in other_data.items():
+                type = self.get_topic_type(topic_name)
+                if type != TopicType.ACTION:
+                    continue
+                df_topic = pd.DataFrame(data)
+                newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
+                df_actions.append(newcol)
+            df_temp = pd.concat(df_actions, axis=1)
+            df_action = pd.DataFrame(
+                df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
+                columns=['action']
+            )
+
+            df_other_data.append(df_action)
 
             df = pd.concat(df_other_data, axis=1)
             

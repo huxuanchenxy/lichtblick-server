@@ -3,6 +3,7 @@ import logging
 from flask import Flask, send_from_directory, send_file
 from flask_cors import CORS
 from pathlib import Path
+import configparser
 from app.db import db
 from app.commands import init_command
 from app.views import bp_annotation
@@ -28,13 +29,27 @@ def setup_logging():
 def create_app(initdb=False):
     app = Flask(__name__, instance_relative_config=True)
 
+    config = configparser.ConfigParser()
+    # 读取 INI 文件
+    config.read('config.ini', encoding='utf-8')
     setup_logging()
+    # 数据库配置
+    host_db = config.get('DATABASE', 'host')
+    port_db = config.getint('DATABASE', 'port')
     # app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.34.9:4001/lowcode_copy"
-    app.config["SQLALCHEMY_DATABASE_URI"] = "mysql+pymysql://root:root@10.89.33.94:4001/lowcode_copy"
-    app.config['MINIO_URL'] = '10.89.33.94:4002'  # 服务端地址
+    app.config["SQLALCHEMY_DATABASE_URI"] = f"mysql+pymysql://root:root@{host_db}:{port_db}/lowcode_copy"
+
+    # minio配置
+    host_minio = config.get('MINIO', 'host')
+    port_minio = config.getint('MINIO', 'port')
+    app.config['MINIO_URL'] = f'{host_minio}:{port_minio}'  # 服务端地址
     app.config['MINIO_ACCESS_KEY'] = 'minioadmin' # 你的 Access Key
     app.config['MINIO_SECRET_KEY'] = 'minioadmin' # 你的 Secret Key
     app.config['MINIO_SECURE_CONNECTION'] = False # 是否使用HTTPS
+
+    # 定时任务配置
+    period = config.getint('TASK', 'period')
+    app.config['TASK_PERIOD'] = period
     
     # CORS(app)
     CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length'])

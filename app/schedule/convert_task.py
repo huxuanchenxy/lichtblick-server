@@ -134,10 +134,10 @@ def run_quality_task():
 
 def run(app):
     
-    schedule.every(1000).minutes.do(run_convert_task)
-    schedule.every(1000).minutes.do(run_merge_task)
-    schedule.every(1000).minutes.do(run_quality_task)
-    # schedule.every(100000).seconds.do(run_convert_task)
+    period = app.config.get('TASK_PERIOD', 60)
+    schedule.every(period).seconds.do(run_convert_task)
+    schedule.every(period).seconds.do(run_merge_task)
+    schedule.every(period).seconds.do(run_quality_task)
     logging.info(f"定时任务已启动, 每分钟运行一次转换任务")
     while True:
         with app.app_context():
