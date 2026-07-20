@@ -1,0 +1,12 @@
+Package: minio-upload
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Developer <developer@example.com>
+Description: MinIO 文件上传工具
+ 将本地 .mcap/.bag 文件上传到 MinIO 对象存储，
+ 并同步写入 MySQL 数据库记录。
+ 支持进度条显示、文件时长解析、覆盖上传等功能。
+Homepage: https://example.com
+Depends: python3 (>= 3.8)
