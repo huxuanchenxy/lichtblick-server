@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=MinIO Upload
+Name[zh_CN]=MinIO 文件上传工具
+Comment=上传 .mcap/.bag 文件到 MinIO 对象存储
+Comment[zh_CN]=上传 .mcap/.bag 文件到 MinIO 对象存储，并同步写入数据库
+Exec=/opt/minio-upload/minio-upload
+Icon=drive-removable-media
+Terminal=true
+Type=Application
+Categories=Utility;FileTools;
+Keywords=upload;minio;mcap;bag;
+StartupNotify=false

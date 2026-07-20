@@ -1,0 +1,14 @@
+{
+  "minio_endpoint": "10.89.33.94:4002",   
+  "minio_access_key": "minioadmin",
+  "minio_secret_key": "minioadmin",
+  "db_host": "10.89.33.94",
+  "db_port": 4001,
+  "db_user": "root",
+  "db_password": "root",
+  "db_name": "lowcode_copy",
+  "api_base": "http://10.89.33.94:8686/",
+  "upload_path": "./files",
+  "max_retries ": 5,
+  "isShowLog": false
+}

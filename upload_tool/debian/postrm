@@ -1,0 +1,21 @@
+#!/bin/bash
+# postrm - 卸载完成后执行
+set -e
+
+if [ "$1" = "purge" ] || [ "$1" = "remove" ]; then
+    # 删除配置目录
+    rm -rf /opt/minio-upload
+
+    # 删除桌面快捷方式
+    rm -f /usr/share/applications/minio-upload.desktop
+
+    # 删除符号链接
+    rm -f /usr/local/bin/minio-upload
+
+    # 更新桌面数据库
+    if command -v update-desktop-database &> /dev/null; then
+        update-desktop-database -q 2>/dev/null || true
+    fi
+
+    echo "minio-upload 已完全卸载。"
+fi
