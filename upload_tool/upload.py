@@ -259,7 +259,7 @@ def upload_file(file_path, minio_client, bucket, prefix, overwrite, userid, depi
         try:
             minio_client.stat_object(bucket, object_name)
             minio_exist = True
-            logger.info(f"MinIO中文件已存在: {full_path}")
+            # logger.info(f"MinIO中文件已存在: {full_path}")
         except S3Error as err:
             if err.code in ("NotFound", "NoSuchKey"):
                 minio_exist = False
@@ -286,21 +286,22 @@ def upload_file(file_path, minio_client, bucket, prefix, overwrite, userid, depi
             logger.error(f"检查数据库记录失败: {e}")
             return "fail"
 
-        # 检查是否存在相同文件
-        if minio_exist  or db_exist :
-            logger.warning(f"文件已存在于MinIO桶中，相同前缀下已存在同名文件: {full_path}")
+        # 检查是否存在相同文件    or
+        # if  minio_exist :
+        #     logger.warning(f"文件已存在于MinIO桶中，相同前缀下已存在同名文件: {full_path}")
+        #     print(f"【警告】文件已存在: {filename} ,跳过上传")
+        #     return "skip"
+
+        if db_exist:
+            logger.warning(f"文件已存在于数据库中: {filename}")
+            # print(f"【警告】文件已存在于数据库中: {filename}, 跳过上传")
             print(f"【警告】文件已存在: {filename} ,跳过上传")
             return "skip"
 
-        # if db_exist:
-        #     logger.warning(f"文件已存在于数据库中: {filename}")
-        #     print(f"【警告】文件已存在于数据库中: {filename}, 跳过上传")
+        # if (minio_exist or db_exist) and not overwrite:
+        #     logger.info(f"文件已存在且不允许覆盖，跳过: {filename}")
+        #     print(f"文件已存在，跳过: {filename}")
         #     return "skip"
-
-        if (minio_exist or db_exist) and not overwrite:
-            logger.info(f"文件已存在且不允许覆盖，跳过: {filename}")
-            print(f"文件已存在，跳过: {filename}")
-            return "skip"
 
         print(f"\n开始上传: {filename} (总大小 {size_mb} MB)")
 
