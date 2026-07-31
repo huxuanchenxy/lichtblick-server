@@ -188,12 +188,17 @@ def getSteps():
     message = ""
     try:
         taskId = request.args.get('taskId')
-        data = repo.get_Steps(taskId)
+        taskAction = request.args.get('taskAction')
+        data = []
+        if taskId != "":
+            data = repo.get_Steps_by_taskId(taskId)
+        else:
+            data = repo.get_Steps_by_taskAction(taskAction)
+        
         v_data = []
         for item in data:
-            c_renwumingcheng, c_caijidongzuo, caijibuzhouId, c_buzhoumiaoshu = item
+            c_caijidongzuo, caijibuzhouId, c_buzhoumiaoshu = item
             v_data.append({
-                "c_renwumingcheng": c_renwumingcheng,
                 "c_caijidongzuo": c_caijidongzuo,
                 "caijibuzhouId": caijibuzhouId,
                 "c_buzhoumiaoshu": c_buzhoumiaoshu,

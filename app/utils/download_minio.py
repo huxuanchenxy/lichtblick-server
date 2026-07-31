@@ -149,3 +149,7 @@ def upload_file(bucket, object_name, fold):
         "url": url
     }])
     return json_string
+
+def download_stream(bucket_name, object_name):
+    response = minio_client.get_object(bucket_name, object_name)
+    return response

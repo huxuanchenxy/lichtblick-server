@@ -78,9 +78,9 @@ class OtherRepo:
             conn.close()
         
     
-    def get_Steps(self, taskId):
+    def get_Steps_by_taskId(self, taskId):
         sql_state_fields = text("""
-            select a.c_renwumingcheng, b.c_caijidongzuo, d.caijibuzhouId, d.c_buzhoumiaoshu from t_caijirenwu a
+            select b.c_caijidongzuo, d.caijibuzhouId, d.c_buzhoumiaoshu from t_caijirenwu a
 	            JOIN t_caijidongzuo b on a.c_caijidongzuo = b.caijidongzuoId
                 JOIN t_reference_list_map c on a.c_caijidongzuo = c.objectId
                 JOIN t_caijibuzhou d on c.toId = d.caijibuzhouId
@@ -88,6 +88,17 @@ class OtherRepo:
         """)
         data = db.session.execute(sql_state_fields, 
                              {"taskId": taskId}).fetchall()
+        return data
+    
+    def get_Steps_by_taskAction(self, taskAction):
+        sql_state_fields = text("""
+            select a.c_caijidongzuo, c.caijibuzhouId, c.c_buzhoumiaoshu from t_caijidongzuo a
+                JOIN t_reference_list_map b on b.objectId = a.caijidongzuoId
+                JOIN t_caijibuzhou c on c.caijibuzhouId = b.toId
+                where caijidongzuoId = :taskAction
+        """)
+        data = db.session.execute(sql_state_fields, 
+                             {"taskAction": taskAction}).fetchall()
         return data
     
     def get_task_of_episode(self, fileId):
@@ -230,7 +241,7 @@ class OtherRepo:
     
     def get_convert_file_by_fileId(self, fileId):
         sql = text("""
-            select c_fileLocationMinio from t_datalist where datalistId = :fileId
+            select c_fileLocationMinio, c_suoshushebei from t_datalist where datalistId = :fileId
         """)
         
         file = db.session.execute(sql, {"fileId": fileId}).fetchone()
@@ -268,7 +279,7 @@ class OtherRepo:
     
     def get_merge_task_by_status(self, status):
         sql = text("""
-            SELECT shujuhebingrenwuId from t_shujuhebingrenwu WHERE c_renwuzhuangtai = :status
+            SELECT shujuhebingrenwuId from t_shujuhebingrenwu WHERE isDeleted = 0 AND c_renwuzhuangtai = :status
         """)
         
         list = db.session.execute(sql, {"status": status}).fetchall()

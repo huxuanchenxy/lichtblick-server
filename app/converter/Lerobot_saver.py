@@ -261,12 +261,12 @@ class LerobotSaver:
                     result = [f'{feature_name}.{s}.{field}' for s in names]
                     all_names.extend(result)
                     shape = shape + value["shape"][0]
-
-        features["action"] = {
-            "dtype": "float32",
-            "shape": [shape],
-            "names": all_names
-        }
+        if shape > 0:
+            features["action"] = {
+                "dtype": "float32",
+                "shape": [shape],
+                "names": all_names
+            }
 
         return features
     
@@ -283,7 +283,7 @@ class LerobotSaver:
         chunks_size = 1000
         total_chunks = (total_episodes + chunks_size - 1) // chunks_size
         total_videos = 0
-
+        
         episode_stats = []
         
         global_index_counter = 0
@@ -353,13 +353,14 @@ class LerobotSaver:
                 df_topic = pd.DataFrame(data)
                 newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
                 df_actions.append(newcol)
-            df_temp = pd.concat(df_actions, axis=1)
-            df_action = pd.DataFrame(
-                df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
-                columns=['action']
-            )
-
-            df_other_data.append(df_action)
+            
+            if len(df_actions) > 0:
+                df_temp = pd.concat(df_actions, axis=1)
+                df_action = pd.DataFrame(
+                    df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
+                    columns=['action']
+                )
+                df_other_data.append(df_action)
 
             df = pd.concat(df_other_data, axis=1)
             

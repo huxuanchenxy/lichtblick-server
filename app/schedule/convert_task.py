@@ -48,21 +48,23 @@ def run_convert_task():
     for task in tasks:
         # taskid, fileid, c_fileLocationMinio, tasktype, c_renwuzhuangtai, deviceid = task
         shujuchulirenwuId, c_renwuleixing, c_wenjianid = task
-        file = repoOther.get_convert_file_by_fileId(c_wenjianid)
-        if file is None:
+        data_file = repoOther.get_convert_file_by_fileId(c_wenjianid)
+        if data_file is None:
             logging.info(f"没有找到文件：{c_wenjianid}，跳过此文件")
             continue
         
-        deviceid = ""
+        # deviceid = ""
+        c_fileLocationMinio, deviceid = data_file
+
         data = repoOther.get_deviceId_by_fileId(c_wenjianid)
         
         if data:
             c_jiqirenshebei, caijirenwuId,c_renwumingcheng = data[0]
             deviceid = c_jiqirenshebei
-        else:
+
+        if deviceid == "":
             logging.warning(f"数据：{c_wenjianid}没有找到关联的任务，使用默认机器人配置")
 
-        c_fileLocationMinio, = file
         url = json.loads(c_fileLocationMinio)[0]['url']
         bucket_name , object_name = parse_minio_url(url)
         params = {
@@ -96,7 +98,7 @@ def run_merge_task():
         list = repoOther.get_converted_by_fileIds(fileIds)
         if len(list) < 2:
             logging.info("合并任务要两个以上的文件。。。")
-            return
+            continue
         files = []
         for item in list:
             mdDatalistId, c_wenjianweizhi, createdOn = item
