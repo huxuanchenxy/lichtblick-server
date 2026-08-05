@@ -17,3 +17,9 @@ class TopicType(IntEnum):
     STATE = 1 # 状态
     ACTION = 2 # 行为
     IMAGE = 3 # 图像
+
+class TaskType(IntEnum):
+    UNKONWN = 0    # 未知
+    LEROBOT = 2 # 
+    HDF5 = 3 # 
+    

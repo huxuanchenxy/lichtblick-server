@@ -16,6 +16,8 @@ import logging
 import shutil
 import h5py
 
+from app.constants import TopicType
+
 class Hdf5Saver:
     def __init__(self, 
                  data,
@@ -28,24 +30,85 @@ class Hdf5Saver:
         if os.path.exists(output_dir):
             shutil.rmtree(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        
+
+    def get_topic_type(self, topic_name):
+        feature_config = self.config["feature"]
+        info = feature_config[topic_name]
+        return info["type"]    
+    
+    def topic_to_feature(self, topic_name):
+        feature_config = self.config["feature"]
+        info = feature_config[topic_name]
+        name = topic_name.lstrip("/").replace("/", "_")
+        if info["type"] == TopicType.STATE:
+            feature_name = f"observation.state.{name}"
+        elif info["type"] == TopicType.ACTION:   
+            feature_name = f"{name}"
+        elif info["type"] == TopicType.IMAGE:
+            feature_name = f"observation.images.{name}"
+        return feature_name
 
     def save(self):
         logging.info("正在保存hdf5数据集...")
         file_path = self.output_dir / "data.hdf5"
         with h5py.File(file_path , 'w') as hdf5_file:
             for idx, episode in enumerate(self.episodes):
-                # 保存状态
-                state_path = f"{idx}/states"
-                hdf5_file.create_dataset(state_path, data=episode.states)
+                other_data = episode['data']
+                # state
+                # df_other_data = []
+                for topic_name, data in other_data.items():
+                    type = self.get_topic_type(topic_name)
+                    if type != TopicType.STATE:
+                        continue
+                    df_topic = pd.DataFrame(data)
+                    feature_name = self.topic_to_feature(topic_name)
+                    new_col = []
+                    for col in df_topic.columns:
+                        new_col.append(f"{feature_name}.{col}")
 
-                # 保存行为
-                action_path = f"{idx}/actions"
-                hdf5_file.create_dataset(action_path, data=episode.actions)
+                        col_data = np.stack(df_topic[col].values)
+                        state_path = f"{idx}/{feature_name}/{col}"
+                        hdf5_file.create_dataset(state_path, data=col_data)
+                    
+                    df_topic.columns = new_col
 
+                    # state_path = f"{idx}/{feature_name}"
+                    # hdf5_file.create_dataset(state_path, data=df_topic.to_numpy())
+                    # df_other_data.append(df_topic)
+                
+
+                # # 保存状态
+                # state_path = f"{idx}/states"
+                # hdf5_file.create_dataset(state_path, data=episode.states)
+
+                # action 合并数据
+                df_actions = []
+                for topic_name, data in other_data.items():
+                    type = self.get_topic_type(topic_name)
+                    if type != TopicType.ACTION:
+                        continue
+                    df_topic = pd.DataFrame(data)
+                    newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
+                    df_actions.append(newcol)
+                
+                if len(df_actions) > 0:
+                    df_temp = pd.concat(df_actions, axis=1)
+                    df_action = pd.DataFrame(
+                        df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
+                        columns=['action']
+                    )
+                    col_data = np.stack(df_action["action"].values)
+                    state_path = f"{idx}/actions"
+                    hdf5_file.create_dataset(state_path, data=col_data)
+                    # df_other_data.append(df_action)
+
+                # # 保存行为
+                # action_path = f"{idx}/actions"
+                # hdf5_file.create_dataset(action_path, data=episode.actions)
                 # 保存图像视频
-                for camera_name, images in episode.images.items():
+                for topic_name, images in episode["images"].items():
                     if images:
+                        camera_name = topic_name.lstrip("/").replace("/", "_")
                         video_path = f"{idx}/video/{camera_name}"
                         images_array = np.array([np.frombuffer(img, dtype=np.uint8) for img in images], dtype=object)
                         dt = h5py.special_dtype(vlen=np.dtype('uint8'))

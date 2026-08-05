@@ -1,12 +1,14 @@
 import json
 import logging
-import time
+import io
 from datetime import datetime
 import uuid
 
 from flask import request
+from flask import make_response
 from flask import Blueprint
-from sqlalchemy.inspection import inspect
+
+import pandas as pd
 
 from app.models import AnnonationNew
 from app.repos import AnnonationRepoNew
@@ -163,3 +165,41 @@ def updateQuality():
         "data": result,
         "message": message
     }
+
+@bp.route('/download', methods=['GET', "POST"])
+@parse_params
+def download():
+    code = 1
+    message = ""
+    try:
+        # 0 json, 1 csv
+        format = request.params.get('type', 0)
+        format = int(format)
+        fileid = request.params.get('fileid', '')
+        json_data = create_annotation_json(fileid)
+        code = 0
+    except Exception as e:
+        message = str(e)
+
+    if code != 0:
+        return {
+            "code": code,
+            "message": message
+        }
+    
+    marks = json_data["marks"]
+    if format == 0:
+        json_str = json.dumps(marks, ensure_ascii=False, indent=2)
+        response = make_response(json_str)
+        response.headers['Content-Type'] = 'application/json; charset=utf-8'
+        response.headers['Content-Disposition'] = f'attachment; filename={fileid}.json'
+    else:
+        df = pd.DataFrame(marks)
+        output = io.StringIO()
+        df.to_csv(output, index=False, encoding='utf-8-sig')
+        
+        response = make_response(output.getvalue())
+        response.headers['Content-Type'] = 'text/csv; charset=utf-8-sig'
+        response.headers['Content-Disposition'] = f'attachment; filename={fileid}.csv'
+    
+    return response

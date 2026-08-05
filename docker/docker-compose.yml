@@ -35,6 +35,7 @@ services:
     volumes:
       - ./web:/usr/share/nginx/html:ro
       - ./nginx/nginx.conf:/etc/nginx/conf.d/nginx.conf:ro
+      - ./urdf:/usr/share/nginx/urdf:ro
     networks:
       - app-network
 

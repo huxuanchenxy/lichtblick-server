@@ -6,6 +6,9 @@ RUN rm /etc/nginx/conf.d/default.conf
 # 复制自定义nginx配置
 COPY nginx/nginx.conf /etc/nginx/conf.d/
 
+RUN mkdir -p /usr/share/nginx/urdf  && \
+    chown -R nginx:nginx /usr/share/nginx/urdf
+
 # 复制前端静态文件
 # COPY frontend /usr/share/nginx/html
 

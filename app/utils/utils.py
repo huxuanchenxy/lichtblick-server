@@ -52,19 +52,23 @@ def create_annotation_json(fileid):
     
     marks = []
     for item in data:
-        marks.append({
-            "skill": item.skill,
-            "objecta": item.objecta,
-            "objectb": item.objectb,
-            "options": [],
-            "description": item.description,
-            "description_zh": item.description_zh,
+        # mark = {
+        #     "skill": item.skill,
+        #     "objecta": item.objecta,
+        #     "objectb": item.objectb,
+        #     "options": [],
+        #     "description": item.description,
+        #     "description_zh": item.description_zh,
+        #     "start_timestamp": item.starttime,
+        #     "end_timestamp": item.endtime,
+        # }
+        mark = {
+            "description": item.description_zh,
             "start_timestamp": item.starttime,
             "end_timestamp": item.endtime,
-        })
+        }
+        marks.append(mark)
     json_data = {
-        "robot_name": "",
-        "robot_company": "",
         "task": task_desc,
         "marks": marks
     }

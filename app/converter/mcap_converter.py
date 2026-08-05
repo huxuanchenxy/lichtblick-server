@@ -29,7 +29,7 @@ from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 from app.constants import TopicType
 from app.utils.memory_log import MemoryLog
 from app.repos import OtherRepo
-from app.constants import ConvertStatus
+from app.constants import ConvertStatus, TaskType
 # from .download import download_file, upload_file, get_cache_path
 from app.utils.download_minio import download_file_width_cache, upload_file
 from app.utils.utils import create_annotation_json, create_robot_config
@@ -531,10 +531,12 @@ def mcap_convert(params):
         config["feature"] = mdp.topic_feature
         file_name = file_path.stem
         output_dir = file_path.parent / file_name
-        if tasktype == 2:
+        # tasktype = 2
+        # breakpoint()
+        if tasktype == TaskType.LEROBOT:
             lerobot = LerobotSaver(data_processed, output_dir, config)
             lerobot.save()
-        elif tasktype == 3:
+        elif tasktype == TaskType.HDF5:
             hdf5 = Hdf5Saver(data_processed, output_dir, config)
             hdf5.save()
     except Exception as e:
@@ -550,7 +552,7 @@ def mcap_convert(params):
     new_object_name = str(p.parent / new_filename)
     position = upload_file(bucket_name, new_object_name, output_dir)
     repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);
-    repoOther.insert_converted_file(userid, fileid, 2, position)
+    repoOther.insert_converted_file(userid, fileid, tasktype, position)
     log.info(f"任务完成：{bucket_name}/{new_object_name}")
     repoOther.insert_log(taskid, log.get_logs())
 

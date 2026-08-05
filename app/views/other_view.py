@@ -18,8 +18,6 @@ bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
 
-
-
 @bp.route('/getlog', methods=['GET'])
 def getLog():
     data = None
@@ -40,10 +38,6 @@ def getLog():
         "message": message
     }
 
-
-
-
-
 @bp.route('/assigntask', methods=['POST'])
 def assignTask():
     data = None
@@ -62,12 +56,6 @@ def assignTask():
         "data": data,
         "message": message
     }
-
-
-
-
-
-
 
 @bp.route('/getmd5', methods=['POST'])
 @parse_params
@@ -88,8 +76,6 @@ def getMd5():
         "data": data,
         "message": message
     }
-
-
 
 @bp.route('/getdatalist', methods=['GET'])
 def getDataList():    
@@ -126,9 +112,6 @@ def getDataList():
         "data":  data,
         "message": message
     }
-
-
-
 
 @bp.route('/get_objects', methods=['GET'])
 def getObjects():
