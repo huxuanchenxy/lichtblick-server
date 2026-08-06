@@ -20,6 +20,7 @@ from app.utils.memory_log import MemoryLog
 from app.constants import QualityStatus
 from app.utils.download_minio import download_file_width_cache
 from app.repos import OtherRepo
+from app.utils.ros_bag import bag_to_mcap
 
 repoOther = OtherRepo()
 def record_duration_sec(messages):
@@ -81,9 +82,13 @@ class McapChecker:
                         "messages": []
                     }
                 log_time = message.log_time
+                
                 if hasattr(ros_msg, 'header') and hasattr(ros_msg.header, 'stamp'):
                     stamp = ros_msg.header.stamp
-                    timestamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+                    if hasattr(stamp, 'secs'):
+                        timestamp_ns = stamp.secs * 1_000_000_000 + stamp.nsecs
+                    else:
+                        timestamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
                     topic_data[topic_name]["messages"].append({
                         "timestamp": timestamp_ns,
                         "log_time": log_time,
@@ -232,6 +237,9 @@ def macp_quality(params):
                 ]
             }
         ]
+        
+        file_path = bag_to_mcap(file_path)
+
         # 创建检查器
         checker = McapChecker(file_path, log)
         # 运行检查

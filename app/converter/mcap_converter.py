@@ -36,7 +36,7 @@ from app.utils.utils import create_annotation_json, create_robot_config
 from .Lerobot_saver import LerobotSaver
 from .Hdf5_saver import Hdf5Saver
 from .time_aligner import TimeAligner
-
+from app.utils.ros_bag import bag_to_mcap
 
 repoOther = OtherRepo()
 
@@ -526,6 +526,8 @@ def mcap_convert(params):
             "marks": marks
         }
 
+        file_path = bag_to_mcap(file_path)
+
         mdp = McapDataProcess(file_path, config, marks, log)
         data_processed = mdp.process()
         config["feature"] = mdp.topic_feature
@@ -548,7 +550,12 @@ def mcap_convert(params):
     log.info(f"开始上传：{file_path}")
 
     p = Path(object_name)
-    new_filename = p.stem + ".tar.gz"
+    subname = ""
+    if tasktype == TaskType.LEROBOT:
+        subname = "-lerobot"
+    elif tasktype == TaskType.HDF5:
+        subname = "-hdf5"
+    new_filename = f"{p.stem}{subname}.tar.gz"
     new_object_name = str(p.parent / new_filename)
     position = upload_file(bucket_name, new_object_name, output_dir)
     repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);
