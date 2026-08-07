@@ -47,7 +47,10 @@ def get_message_type(msg):
     
     # 按斜杠分割，取最后一部分
     full_name = type(msg).__name__
-    type_name = full_name.split('.')[-1]
+    if "__" in full_name:
+        type_name = full_name.split('__')[-1]
+    else:
+        type_name = full_name.split('.')[-1]
     
     return type_name
 
@@ -213,6 +216,7 @@ class McapDataProcess:
         
         features = {}
         if topic_type == TopicType.UNKONWN:
+            self.log.info(f"不支持消息类型：{msg_type}。不导出主题{topic_name}")
             return (topic_type, features)
         if msg_type == 'JointState':
             names = msg.name
