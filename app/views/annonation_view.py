@@ -11,13 +11,14 @@ from flask import Blueprint
 import pandas as pd
 
 from app.models import AnnonationNew
-from app.repos import AnnonationRepoNew
+from app.repos import AnnonationRepoNew, OtherRepo
 
 from app.utils.utils import parse_params, models_to_json, model_to_dict, create_annotation_json
 
 bp = Blueprint('annonation', __name__, url_prefix='/annonation')
 
 repo = AnnonationRepoNew()
+repo_other = OtherRepo()
 
 
 @bp.route('/get', methods=['GET', "POST"])
@@ -171,12 +172,59 @@ def updateQuality():
 def download():
     code = 1
     message = ""
+    marks = []
     try:
         # 0 json, 1 csv
         format = request.params.get('type', 0)
         format = int(format)
         fileid = request.params.get('fileid', '')
-        json_data = create_annotation_json(fileid)
+        objs = repo_other.get_Objects()
+        targets = repo_other.get_Targets()
+        skills = repo_other.get_Skills()
+        steps = repo_other.get_Steps()
+        # fileids = ["0001003-d20128c03b9b4f3cbe462c5f1361c50d", "0001003-d14a300af0bc480fa4137aad937ab07e"]
+        fileids = fileid.split(',')
+        annotations = repo.get_by_fileids(fileids)
+        fileInfo = {
+
+        }
+        for fileid in fileids:
+            info = repo_other.get_project_file(fileid)
+            
+            fileInfo[fileid] = {}
+            if info:
+                c_suoshurenwu , c_suoshuxiangmu, c_xiangmumingcheng = info
+                fileInfo[fileid]["project"] = c_xiangmumingcheng
+
+        for item in annotations:
+            project = fileInfo[item.fileid].get("project", "")
+            info = {
+                "description": item.description_zh,
+                "start_timestamp": item.starttime,
+                "end_timestamp": item.endtime,
+                "project": project,
+                "object": "",
+                "target": "",
+                "skill": "",
+            }
+            
+            
+            # 查找到采集步骤，获取步骤内的操作物体和目标
+            desc = item.description_zh
+            for step in steps:
+                caijibuzhouId, c_caozuowuti, c_caozuomubiao, c_buzhoumiaoshu, c_suoshudongzuoji = step
+                if c_buzhoumiaoshu == desc:
+                    obj = next((item.label for item in objs if item.key == c_caozuowuti), None)
+                    target = next((item.label for item in targets if item.key == c_caozuomubiao), None)
+                    skill = next((item.label for item in skills if item.key == c_suoshudongzuoji), None)
+                    info["object"] = obj
+                    info["target"] = target
+                    info["skill"] = skill
+                    break
+            
+            marks.append(info)
+        
+        # json_data = create_annotation_json(fileid)
         code = 0
     except Exception as e:
         message = str(e)
@@ -187,7 +235,6 @@ def download():
             "message": message
         }
     
-    marks = json_data["marks"]
     if format == 0:
         json_str = json.dumps(marks, ensure_ascii=False, indent=2)
         response = make_response(json_str)
@@ -195,11 +242,13 @@ def download():
         response.headers['Content-Disposition'] = f'attachment; filename={fileid}.json'
     else:
         df = pd.DataFrame(marks)
-        output = io.StringIO()
-        df.to_csv(output, index=False, encoding='utf-8-sig')
+        # output = io.StringIO()
+        output = io.BytesIO()
+        # df.to_csv(output, index=False, encoding='utf-8-sig')
+        df.to_csv(output, encoding='gbk', index=False, errors='ignore')
         
         response = make_response(output.getvalue())
-        response.headers['Content-Type'] = 'text/csv; charset=utf-8-sig'
+        response.headers['Content-Type'] = 'text/csv; charset=gbk'
         response.headers['Content-Disposition'] = f'attachment; filename={fileid}.csv'
     
     return response

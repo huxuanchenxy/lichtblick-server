@@ -20,6 +20,25 @@ class OtherRepo:
     def get_Skills(self):
         data = db.session.query(Skill).filter(Skill.isDeleted == 0).all()
         return data
+    
+    def get_Steps(self):
+        sql_state_fields = text("""
+              SELECT caijibuzhouId, c_caozuowuti, c_caozuomubiao, c_buzhoumiaoshu, c_suoshudongzuoji  FROM t_caijibuzhou where isDeleted = 0;	           
+        """) 
+        data = db.session.execute(sql_state_fields).fetchall()
+        # breakpoint()         
+        return data
+    
+    def get_project_file(self, fileid):
+        sql_state_fields = text("""
+              select  a.c_suoshurenwu , b.c_suoshuxiangmu, c.c_xiangmumingcheng
+                FROM t_datalist a
+                LEFT JOIN t_caijirenwu b on a.c_suoshurenwu = b.caijirenwuId
+                JOIN t_xiangmuliebiao c on b.c_suoshuxiangmu = c.xiangmuliebiaoId
+                WHERE datalistId = :fileid           
+        """) 
+        data = db.session.execute(sql_state_fields, {"fileid": fileid}).fetchone()
+        return data
 
     def  get_DataListfById(self, datalistId):
         sql_state_fields = text("""
@@ -29,6 +48,7 @@ class OtherRepo:
         row = db.session.execute(sql_state_fields, {"datalistId": datalistId}).fetchone()
         # breakpoint()         
         return row
+    
     
     def  get_LogById(self, shujuid):
         sql_state_fields = text("""

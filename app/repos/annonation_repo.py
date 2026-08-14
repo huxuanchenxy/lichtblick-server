@@ -31,6 +31,10 @@ class AnnonationRepoNew:
         data = db.session.query(AnnonationNew).filter(AnnonationNew.fileid == fileid).all()
         return data
     
+    def get_by_fileids(self, fileids):
+        data = db.session.query(AnnonationNew).filter(AnnonationNew.fileid.in_(fileids)).all()
+        return data
+    
     def Insert(self, data):
         result = db.session.add(data)
         db.session.commit()
