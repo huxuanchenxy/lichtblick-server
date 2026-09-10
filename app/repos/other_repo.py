@@ -305,19 +305,19 @@ class OtherRepo:
         list = db.session.execute(sql, {"status": status}).fetchall()
         return list
     
-    def get_converted_by_fileIds(self, fileIds):
+    def get_converted_by_fileIds(self, fileIds, convert_type):
         sql = text("""
             WITH ranked_data AS (
                 SELECT *,
                     ROW_NUMBER() OVER (PARTITION BY mdDatalistId ORDER BY createdBy DESC) AS rn
                 FROM t_zhuanhuanliebiao
-                WHERE isDeleted=0 AND mdDatalistId IN :fileIds
+                WHERE c_mubiaogeshi = :convert_type AND isDeleted=0 AND mdDatalistId IN :fileIds
             )
             SELECT mdDatalistId, c_wenjianweizhi, createdOn
             FROM ranked_data
             WHERE rn = 1;
         """)
-        list = db.session.execute(sql, {"fileIds": tuple(fileIds)}).fetchall()
+        list = db.session.execute(sql, {"fileIds": tuple(fileIds), "convert_type": convert_type}).fetchall()
         return list
     
     def get_quality_task_by_status(self, status):

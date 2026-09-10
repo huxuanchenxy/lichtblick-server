@@ -487,12 +487,12 @@ def merge_lerobot(params):
     files = params["files"]
     taskId = params["taskId"]
     DATASET_PATHS = []
-    for bucket_name, object_name in files:
+    download_files = []
+    for bucket_name, object_name, fileId in files:
         path = download_lerobot(bucket_name, object_name)
-        DATASET_PATHS.append(path)
-    if len(DATASET_PATHS) < 2:
-        self.log.info(f"至少需要两个文件")
-        return
+        download_files.append((path, object_name, fileId))
+        # DATASET_PATHS.append(path)
+    
     
     # file1 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p1"
     # file2 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p2"
@@ -505,6 +505,12 @@ def merge_lerobot(params):
     #     file3,
     #     # 可以添加更多
     # ]
+
+    log = MemoryLog() 
+    log.info(f"任务：{taskId}，合并文件：")
+    for path, object_name, fileId in download_files:
+        DATASET_PATHS.append(path)
+        log.info(f"fileId:{fileId}->原始：{object_name}-> 缓存{path}")
     
     # 合并后的输出路径
     guid = uuid.uuid4().hex
@@ -513,7 +519,7 @@ def merge_lerobot(params):
     
     # 是否覆盖已有输出
     OVERWRITE = True
-    log = MemoryLog() 
+    
     # =============================================
     try:
         # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败

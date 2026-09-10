@@ -235,11 +235,15 @@ def download():
             "message": message
         }
     
+    now = datetime.now()
+    # 格式化为文件名
+    filename = now.strftime("%Y%m%d_%H%M%S")
+
     if format == 0:
         json_str = json.dumps(marks, ensure_ascii=False, indent=2)
         response = make_response(json_str)
         response.headers['Content-Type'] = 'application/json; charset=utf-8'
-        response.headers['Content-Disposition'] = f'attachment; filename={fileid}.json'
+        response.headers['Content-Disposition'] = f'attachment; filename={filename}.json'
     else:
         df = pd.DataFrame(marks)
         # output = io.StringIO()
@@ -249,6 +253,6 @@ def download():
         
         response = make_response(output.getvalue())
         response.headers['Content-Type'] = 'text/csv; charset=gbk'
-        response.headers['Content-Disposition'] = f'attachment; filename={fileid}.csv'
+        response.headers['Content-Disposition'] = f'attachment; filename={filename}.csv'
     
     return response

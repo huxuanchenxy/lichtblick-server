@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from app.repos import OtherRepo
 from app.converter.mcap_converter import mcap_convert
 from app.converter.lerobot_merge import merge_lerobot
-from app.constants import QualityStatus, ConvertStatus
+from app.constants import QualityStatus, ConvertStatus, TaskType
 from app.quality.mcap_quality import macp_quality
 
 repoOther = OtherRepo()
@@ -95,7 +95,7 @@ def run_merge_task():
             _, fileId = item
             fileIds.append(fileId)
         
-        list = repoOther.get_converted_by_fileIds(fileIds)
+        list = repoOther.get_converted_by_fileIds(fileIds, TaskType.LEROBOT.value)
         if len(list) < 2:
             logging.info("合并任务要两个以上的文件。。。")
             continue
@@ -104,7 +104,7 @@ def run_merge_task():
             mdDatalistId, c_wenjianweizhi, createdOn = item
             url = json.loads(c_wenjianweizhi)[0]['url']
             bucket_name , object_name = parse_minio_url(url)
-            files.append((bucket_name , object_name))
+            files.append((bucket_name , object_name, mdDatalistId))
         params = {
             "files": files,
             "taskId": taskId,

@@ -216,7 +216,7 @@ class McapDataProcess:
         
         features = {}
         if topic_type == TopicType.UNKONWN:
-            self.log.info(f"不支持消息类型：{msg_type}。不导出主题{topic_name}")
+            self.log.info(f"不导出主题{topic_name}")
             return (topic_type, features)
         if msg_type == 'JointState':
             names = msg.name
@@ -497,7 +497,9 @@ def mcap_convert(params):
     try:
          # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
         repoOther.update_task_status(taskid, ConvertStatus.PROCESSING);
-        log.info(f"开始转换：{bucket_name}/{object_name}")
+        log.info(f"开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
+
+        
 
         file_path = download_file_width_cache(bucket_name, object_name)
         annotation = create_annotation_json(fileid)
@@ -515,9 +517,10 @@ def mcap_convert(params):
                     "endtime": endtime,
                     "frames": []
                 })
+        
         # 创建机器人配置
-        # breakpoint()
         config = create_robot_config(deviceid)
+
         state_topic = config.get('state_topic', [])
         action_topic = config.get('action_topic', [])
         if len(state_topic) == 0:
@@ -538,7 +541,6 @@ def mcap_convert(params):
         file_name = file_path.stem
         output_dir = file_path.parent / file_name
         # tasktype = 2
-        # breakpoint()
         if tasktype == TaskType.LEROBOT:
             lerobot = LerobotSaver(data_processed, output_dir, config)
             lerobot.save()
@@ -556,10 +558,12 @@ def mcap_convert(params):
     p = Path(object_name)
     subname = ""
     if tasktype == TaskType.LEROBOT:
-        subname = "-lerobot"
+        subname = "lerobot"
     elif tasktype == TaskType.HDF5:
-        subname = "-hdf5"
-    new_filename = f"{p.stem}{subname}.tar.gz"
+        subname = "hdf5"
+    
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    new_filename = f"{p.stem}-{subname}-{now}.tar.gz"
     new_object_name = str(p.parent / new_filename)
     position = upload_file(bucket_name, new_object_name, output_dir)
     repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);

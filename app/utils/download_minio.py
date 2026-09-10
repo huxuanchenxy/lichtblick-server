@@ -53,7 +53,7 @@ def download_file_width_cache(
             return local_file_path
         
         os.makedirs(local_cache_dir, exist_ok=True)
-        logger.info(f"开始下载文件{original_filename}")
+        logger.info(f"开始下载文件{original_filename}->{local_file_path}")
         minio_client.fget_object(bucket_name, object_name, local_file_path)
 
         return local_file_path
