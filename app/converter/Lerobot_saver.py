@@ -411,13 +411,13 @@ class LerobotSaver:
         meta_info = {
             "codebase_version": "v2.1",
             "robot_type": "aloha",
-            "fps": self.config.get('sampling_freq', 30),
             "total_episodes": len(self.episodes),
             "total_frames": sum(len(e['timestamps']) for e in self.episodes),
             "total_tasks": total_tasks,
+            "total_videos": total_videos,
             "total_chunks": total_chunks,
             "chunks_size": chunks_size,
-            "total_videos": total_videos,
+            "fps": self.config.get('sampling_freq', 30),
             "splits": {
                 "train": splits
             },

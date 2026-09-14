@@ -258,9 +258,12 @@ class McapDataProcess:
         
         topic_data = {}
         topic_feature = {}
+        topic_skip = {}
         for schema, channel, message, ros_msg in reader.iter_decoded_messages():
             # print(f"{channel.topic} {schema.name} [{message.log_time}]: {ros_msg}")
             topic_name = channel.topic
+            if topic_name in topic_skip:
+                continue
             if topic_name not in topic_data:
                 topic_type, feature = self.get_topic_type_feature(topic_name, ros_msg)
                 if topic_type != TopicType.UNKONWN and feature :
@@ -269,9 +272,12 @@ class McapDataProcess:
                         "type": topic_type,
                         "feature": feature
                     }
-            # 过滤未知的消息
-            if topic_name not in topic_data:
-                continue
+                else:
+                    topic_skip[topic_name] = True
+                    continue
+            # # 过滤未知的消息
+            # if topic_name not in topic_data:
+            #     continue
 
             # 存储消息和时间戳
             timestamp_sec = message.log_time / 1e9  # 纳秒转秒

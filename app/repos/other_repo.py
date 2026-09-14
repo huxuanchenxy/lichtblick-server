@@ -309,7 +309,7 @@ class OtherRepo:
         sql = text("""
             WITH ranked_data AS (
                 SELECT *,
-                    ROW_NUMBER() OVER (PARTITION BY mdDatalistId ORDER BY createdBy DESC) AS rn
+                    ROW_NUMBER() OVER (PARTITION BY mdDatalistId ORDER BY modifiedOn DESC) AS rn
                 FROM t_zhuanhuanliebiao
                 WHERE c_mubiaogeshi = :convert_type AND isDeleted=0 AND mdDatalistId IN :fileIds
             )

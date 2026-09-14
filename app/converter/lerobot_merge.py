@@ -7,6 +7,7 @@ import re
 import pandas as pd
 import logging
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 from collections import defaultdict
@@ -154,7 +155,10 @@ class LeRobotMergerV21:
         # 6. 保存元数据
         self.log.info("\n💾 保存元数据...")
         
-        self._save_info(meta_dir, dataset_infos, all_video_keys)
+        chunks_size = self.EPISODES_PER_CHUNK
+        self.total_tasks = len(all_tasks)
+        self.total_chunks = (self.total_episodes + chunks_size - 1) // chunks_size
+        self._save_info(meta_dir, dataset_infos)
         self._save_episodes_jsonl(meta_dir, episode_meta_list)
         self._save_tasks_jsonl(meta_dir, all_tasks)
         self._save_episode_stats(meta_dir, all_episode_stats)
@@ -306,6 +310,7 @@ class LeRobotMergerV21:
         src_videos_dir = src_path / "videos"
         
         episode_meta = []
+        self.total_videos = 0
         
         if src_data_dir.exists():
             for chunk_dir in sorted(src_data_dir.glob("chunk-*")):
@@ -371,6 +376,7 @@ class LeRobotMergerV21:
                                     target_video_dir.mkdir(parents=True, exist_ok=True)
                                     target_video = target_video_dir / f"episode_{new_ep_idx:06d}.mp4"
                                     shutil.copy2(src_video, target_video)
+                                    self.total_videos += 1
                     
                     # 🔧 获取 description
                     description = ""
@@ -423,23 +429,30 @@ class LeRobotMergerV21:
                         episodes.append(json.loads(line.strip()))
         return episodes
     
-    def _save_info(self, meta_dir: Path, dataset_infos: List[Dict], 
-               all_video_keys: Set[str]):
+    def _save_info(self, meta_dir: Path, dataset_infos: List[Dict]):
         """保存 info.json，使用 v2.1 标准格式"""
         template_info = dataset_infos[0]['info']
         
         # ✅ v2.1 标准写法：单个字符串模板，使用 {video_key} 占位符
         video_path_template = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
         
+        splits = f"0:{self.total_episodes}"
         new_info = {
-            "dataset_name": "merged_dataset",
+            "codebase_version": "v2.1",
+            "robot_type": template_info.get("robot_type", "unknown"),
             "total_episodes": self.total_episodes,
             "total_frames": self.frame_offset,
+            "total_tasks": self.total_tasks,
+            "total_videos": self.total_videos,
+            "total_chunks": self.total_chunks,
+            "chunks_size": self.EPISODES_PER_CHUNK,
             "fps": template_info.get("fps", 30),
-            "robot_type": template_info.get("robot_type", "unknown"),
-            "features": template_info.get("features", {}),
+            "splits": {
+                "train": splits
+            },
             "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
-            "video_path": video_path_template,  # ✅ 字符串，不是字典
+            "video_path": video_path_template, 
+            "features": template_info.get("features", {}),
         }
         
         with open(meta_dir / "info.json", 'w', encoding='utf-8') as f:
@@ -537,7 +550,8 @@ def merge_lerobot(params):
         # 上传
         
         bucket_name = "uav"
-        object_name = Path(f"merged_{guid}") / "merged.tar.gz"
+        now = datetime.now().strftime("%Y%m%d_%H%M%S")
+        object_name = Path(f"merged_{guid}") / f"merged-{now}.tar.gz"
         log.info(f"开始上传：{OUTPUT_PATH}")
         position = upload_file(bucket_name, object_name, OUTPUT_PATH)
         param = {
