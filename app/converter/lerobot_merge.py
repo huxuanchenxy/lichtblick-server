@@ -464,9 +464,9 @@ class LeRobotMergerV21:
             for meta in episode_meta:
                 entry = {
                     "episode_index": meta['episode_index'],
-                    "num_frames": meta['num_frames'],
-                    "task_index": meta['task_index'],
-                    "description": meta['description']
+                    "description": meta['description'],
+                    "length": meta['num_frames'],
+                    "task_index": meta['task_index']
                 }
                 f.write(json.dumps(entry, ensure_ascii=False) + '\n')
     

@@ -41,12 +41,12 @@ def cal_stats_images(images):
         # 检测通道数
         if len(img.shape) == 2:
             channels = 1
-            img_float = img.astype(np.float32) / 255.0
+            img_float = img.astype(np.float64) / 255.0
             pixels = img_float.reshape(-1, 1)
         else:
             channels = img.shape[2]
             img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            img_float = img_rgb.astype(np.float32) / 255.0
+            img_float = img_rgb.astype(np.float64) / 255.0
             pixels = img_float.reshape(-1, channels)
         
         # 检查通道数一致性
@@ -213,7 +213,7 @@ class LerobotSaver:
         
         features = {
             "timestamp": {
-                "dtype": "float32",
+                "dtype": "float64",
                 "shape": [1],
                 "info": None
             },
@@ -444,6 +444,7 @@ class LerobotSaver:
         
         # height, width = images[0].shape[:2]
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        # fourcc = cv2.VideoWriter_fourcc(*'avc1')
         video_writer = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
         
         for img in images:
