@@ -222,16 +222,16 @@ class McapDataProcess:
             names = msg.name
 
             extract_feature_common(msg, "position", names, features)
-            extract_feature_common(msg, "velocity", names, features)
-            extract_feature_common(msg, "effort", names, features)
+            # extract_feature_common(msg, "velocity", names, features)
+            # extract_feature_common(msg, "effort", names, features)
 
         elif msg_type == 'JointTrajectory':
             names = msg.joint_names
             msg = msg.points[0]
             extract_feature_common(msg, "positions", names, features)
-            extract_feature_common(msg, "velocities", names, features)
-            extract_feature_common(msg, "accelerations", names, features)
-            extract_feature_common(msg, "effort", names, features)
+            # extract_feature_common(msg, "velocities", names, features)
+            # extract_feature_common(msg, "accelerations", names, features)
+            # extract_feature_common(msg, "effort", names, features)
         elif msg_type == 'PoseStamped':
             extract_feature_PoseStamped(features)
         elif msg_type == 'TwistStamped':
@@ -245,6 +245,7 @@ class McapDataProcess:
                 features["image"] = {
                     "dtype": "video",
                     "shape": [h, w, c],  # 默认尺寸
+                    "names": ["height", "width", "channels"],
                     "info": None
                 }
         else:

@@ -139,12 +139,23 @@ class McapChecker:
         self.log.info(f"检测结果：{final_result}")
         return final_result
 
+def is_ros_file(filepath):
+    ori = Path(filepath)
+    suffix = ori.suffix
+    return suffix == ".bag" or suffix == ".mcap"
+    
 def macp_quality(params):
     fileid = params["fileid"]
     bucket_name = params["bucket_name"]
     object_name = params["object_name"]
-    log = MemoryLog() 
+    log = MemoryLog()
+
     try:
+        if not is_ros_file(object_name):
+            log.info(f"质检：{bucket_name}/{object_name}")
+            repoOther.update_quality_task_status(fileid, QualityStatus.SUCCESS);
+            repoOther.insert_log(fileid, log.get_logs())
+            return
         repoOther.update_quality_task_status(fileid, QualityStatus.PROCESSING);
 
         log.info(f"开始质检：{bucket_name}/{object_name}")

@@ -191,13 +191,33 @@ class LerobotSaver:
         info = feature_config[topic_name]
         name = topic_name.lstrip("/").replace("/", "_")
         if info["type"] == TopicType.STATE:
-            feature_name = f"observation.state.{name}"
+            feature_name = f"{name}"
         elif info["type"] == TopicType.ACTION:   
             feature_name = f"{name}"
         elif info["type"] == TopicType.IMAGE:
             feature_name = f"observation.images.{name}"
         return feature_name
     
+    def merge_feature(self, feature_config, type):
+        all_names = []
+        shape = 0
+        for topic_name, info in feature_config.items():
+            fields = info["feature"]
+            feature_name = self.topic_to_feature(topic_name)
+            if info["type"] == type:
+                for field, value in fields.items():
+                    names = value["names"]
+                    result = [f'{feature_name}.{field}.{s}' for s in names]
+                    all_names.extend(result)
+                    shape = shape + value["shape"][0]
+        
+        if shape > 0:
+            return {
+                "dtype": "float32",
+                "shape": [shape],
+                "names": all_names
+            }
+
     def create_feature(self, feature_config) -> Dict[str, Any]:
         """
         Args:
@@ -239,37 +259,41 @@ class LerobotSaver:
             feature_name = self.topic_to_feature(topic_name)
             if info["type"] == TopicType.IMAGE:
                 features[feature_name] = fields["image"]
-            elif info["type"] == TopicType.STATE:
-                for field, value in fields.items():
-                    feature_name_field = f"{feature_name}.{field}"
-                    features[feature_name_field] = value
-        # 合并action 
-        # features["action"] = {
-        #     "names": [],
-        #     ""
-        # }
-        all_names = []
-        shape = 0
+            # elif info["type"] == TopicType.STATE:
+            #     for field, value in fields.items():
+            #         feature_name_field = f"{feature_name}.{field}"
+            #         features[feature_name_field] = value
         
-        for topic_name, info in feature_config.items():
-            fields = info["feature"]
-            feature_name = self.topic_to_feature(topic_name)
-            if info["type"] == TopicType.ACTION:
-                # names = []
-                for field, value in fields.items():
-                    names = value["names"]
-                    result = [f'{feature_name}.{s}.{field}' for s in names]
-                    all_names.extend(result)
-                    shape = shape + value["shape"][0]
-        if shape > 0:
-            features["action"] = {
-                "dtype": "float32",
-                "shape": [shape],
-                "names": all_names
-            }
+        # 合并states
+        feature_state = self.merge_feature(feature_config, TopicType.STATE)
+        if feature_state is not None:
+            features["observation.state"] = feature_state
+        
+        # 合并actions
+        feature_action = self.merge_feature(feature_config, TopicType.ACTION)
+        if feature_action is not None:
+            features["action"] = feature_action
 
         return features
     
+    def merge_topic_data(self, data, type):
+        df_cols = []
+        for topic_name, topic_data in data.items():
+            topic_type = self.get_topic_type(topic_name)
+            if topic_type != type:
+                continue
+            df_topic = pd.DataFrame(topic_data)
+            # 多列合并为一列
+            newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
+            df_cols.append(newcol)
+        
+        if len(df_cols) > 0:
+            df_temp = pd.concat(df_cols, axis=1)
+            df_data = pd.DataFrame(
+                df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
+                columns=['action']
+            )
+            return df_data
 
     def save(self):
         """保存为 LeRobot 格式"""
@@ -278,6 +302,7 @@ class LerobotSaver:
         
         # 收集feature信息
         feature = self.create_feature(feature_config)
+        
         # 为每个 episode 创建数据文件
         total_episodes = len(self.episodes)
         chunks_size = 1000
@@ -318,49 +343,72 @@ class LerobotSaver:
             
             # 保存状态和动作到 parquet
             num_frames = len(episode['timestamps'])
-            
+            timestamps = np.array(episode["timestamps"])
+            relative_timestamps = timestamps - timestamps[0]
             df_common = pd.DataFrame({
-                'timestamp': episode['timestamps'],
+                'timestamp': relative_timestamps,
                 'frame_index': np.arange(num_frames),
                 'index': np.arange(global_index_counter, global_index_counter + num_frames, dtype=np.int64),
                 'episode_index': episode['index'],
                 'task_index': 0
             })
-
+            
             # 其他主题数据
             other_data = episode['data']
-            # state
             df_other_data = [df_common]
-            for topic_name, data in other_data.items():
-                type = self.get_topic_type(topic_name)
-                if type != TopicType.STATE:
-                    continue
-                df_topic = pd.DataFrame(data)
-                feature_name = self.topic_to_feature(topic_name)
-                new_col = []
-                for col in df_topic.columns:
-                    new_col.append(f"{feature_name}.{col}")
-                   
-                df_topic.columns = new_col
-                df_other_data.append(df_topic)
+
+            # state 合并数据
+            df_state = self.merge_topic_data(other_data, TopicType.STATE)
+            if df_state is not None:
+                df_state.columns = ["observation.state"]
+                df_other_data.append(df_state)
             
             # action 合并数据
-            df_actions = []
-            for topic_name, data in other_data.items():
-                type = self.get_topic_type(topic_name)
-                if type != TopicType.ACTION:
-                    continue
-                df_topic = pd.DataFrame(data)
-                newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
-                df_actions.append(newcol)
-            
-            if len(df_actions) > 0:
-                df_temp = pd.concat(df_actions, axis=1)
-                df_action = pd.DataFrame(
-                    df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
-                    columns=['action']
-                )
+            df_action = self.merge_topic_data(other_data, TopicType.ACTION)
+            if df_action is not None:
+                df_action.columns = ["action"]
                 df_other_data.append(df_action)
+            # df_states = []
+            # for topic_name, data in other_data.items():
+            #     type = self.get_topic_type(topic_name)
+            #     if type != TopicType.STATE:
+            #         continue
+            #     breakpoint()
+            #     df_topic = pd.DataFrame(data)
+            #     newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
+            #     df_states.append(newcol)
+
+            
+            # for topic_name, data in other_data.items():
+            #     type = self.get_topic_type(topic_name)
+            #     if type != TopicType.STATE:
+            #         continue
+            #     df_topic = pd.DataFrame(data)
+            #     feature_name = self.topic_to_feature(topic_name)
+            #     new_col = []
+            #     for col in df_topic.columns:
+            #         new_col.append(f"{feature_name}.{col}")
+                   
+            #     df_topic.columns = new_col
+            #     df_other_data.append(df_topic)
+            
+            # action 合并数据
+            # df_actions = []
+            # for topic_name, data in other_data.items():
+            #     type = self.get_topic_type(topic_name)
+            #     if type != TopicType.ACTION:
+            #         continue
+            #     df_topic = pd.DataFrame(data)
+            #     newcol = df_topic.apply(lambda row: np.concatenate(row.values).tolist(), axis=1)
+            #     df_actions.append(newcol)
+            
+            # if len(df_actions) > 0:
+            #     df_temp = pd.concat(df_actions, axis=1)
+            #     df_action = pd.DataFrame(
+            #         df_temp.apply(lambda row: np.concatenate(row.values).tolist(), axis=1),
+            #         columns=['action']
+            #     )
+            #     df_other_data.append(df_action)
 
             df = pd.concat(df_other_data, axis=1)
             
