@@ -472,6 +472,8 @@ class McapDataProcess:
         )
         
         aligned_frames = aligner.align_topics(topic_data)
+        # 删除最后一帧数据，不一定刚好间隔1/30秒 
+        aligned_frames = aligned_frames[:-1]
         
         # 3. 创建episode
         episodes = self.create_episodes(aligned_frames)

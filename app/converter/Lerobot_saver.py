@@ -337,7 +337,7 @@ class LerobotSaver:
                     self._save_video(images, str(video_file), fps)
                     total_videos = total_videos + 1
                     df_image = pd.DataFrame({
-                        f'observation.{camera_name}': images
+                        f'observation.images.{camera_name}': images
                     })
                     df_images = pd.concat([df_images, df_image], axis=1)
             
@@ -411,7 +411,6 @@ class LerobotSaver:
             #     df_other_data.append(df_action)
 
             df = pd.concat(df_other_data, axis=1)
-            
             images_stats = compute_aggregated_stats_from_df(df_images)
             other_stats = cal_episode_stats(df)
             images_stats.update(other_stats)
