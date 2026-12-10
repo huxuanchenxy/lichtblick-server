@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import uuid
 
-from app.db import db
+from app.models.base import Base
 from app.models import Options, Skill, DataProcessTask, ConvertedFiles, Device
 from sqlalchemy import text
 

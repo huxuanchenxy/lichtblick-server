@@ -4,8 +4,7 @@ from flask import Flask, send_from_directory, send_file
 from flask_cors import CORS
 from pathlib import Path
 import configparser
-from app.db import db
-from app.commands import init_command
+from app.extensions import db
 from app.views import bp_annotation
 from app.views import bp_other
 from app.views import bp_convert
@@ -78,8 +77,6 @@ def create_app(initdb=False):
     # 初始化数据库
     db.init_app(app)
     
-    # 初始化命令
-    init_command(app)
     # 初始化minio
     from app.extensions import init_minio
     init_minio(app)
