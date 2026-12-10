@@ -1,0 +1,79 @@
+{
+  "sourcePly": "E:\\project\\mark\\二期\\pointcloud\\sample001.ply",
+  "sourceFormat": "binary_little_endian",
+  "pointCount": 333004,
+  "sourcePointCount": 9899505,
+  "downsample": {
+    "method": "open3d.voxel_down_sample",
+    "voxelSize": 0.05,
+    "open3dVersion": "0.20.0"
+  },
+  "recordSize": 16,
+  "layout": "x,y,z int32 LE at 0/4/8 ; r,g,b uint8 at 12/13/14 ; class uint8 at 15 ; 16-byte record",
+  "layoutFields": [
+    {
+      "name": "x",
+      "offset": 0,
+      "type": "int32"
+    },
+    {
+      "name": "y",
+      "offset": 4,
+      "type": "int32"
+    },
+    {
+      "name": "z",
+      "offset": 8,
+      "type": "int32"
+    },
+    {
+      "name": "r",
+      "offset": 12,
+      "type": "uint8"
+    },
+    {
+      "name": "g",
+      "offset": 13,
+      "type": "uint8"
+    },
+    {
+      "name": "b",
+      "offset": 14,
+      "type": "uint8"
+    },
+    {
+      "name": "class",
+      "offset": 15,
+      "type": "uint8"
+    }
+  ],
+  "quantization": {
+    "scale": 1000.0,
+    "center": [
+      -4.308839797973633,
+      7.361298155784606,
+      1377.6866964860396
+    ],
+    "bboxMin": [
+      -14.251998901367188,
+      -3.523002862930298,
+      1369.6185989379883
+    ],
+    "bboxMax": [
+      5.634319305419922,
+      18.24559917449951,
+      1385.754794034091
+    ],
+    "note": "world = center + quantized / scale"
+  },
+  "hasSourceRGB": true,
+  "sourceClassField": "scalar_Classification",
+  "sourceClassHistogram": {
+    "0": 193494,
+    "1": 127584,
+    "2": 11926
+  },
+  "pointsBinBytes": 5328064,
+  "generatedAt": "2026-12-07T14:22:56",
+  "generator": "preprocess/ply_open3d_downsample.py"
+}

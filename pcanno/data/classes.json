@@ -1,0 +1,39 @@
+{
+  "classes": [
+    {
+      "id": 0,
+      "name": "未标注",
+      "color": "#8a8a8a"
+    },
+    {
+      "id": 1,
+      "name": "地面",
+      "color": "#8f9aa6"
+    },
+    {
+      "id": 2,
+      "name": "建筑",
+      "color": "#f28c3f"
+    },
+    {
+      "id": 3,
+      "name": "植被",
+      "color": "#4cc06a"
+    },
+    {
+      "id": 4,
+      "name": "道路",
+      "color": "#5aa0e0"
+    },
+    {
+      "id": 5,
+      "name": "车辆",
+      "color": "#e05a5a"
+    },
+    {
+      "id": 6,
+      "name": "设施",
+      "color": "#c56cf0"
+    }
+  ]
+}

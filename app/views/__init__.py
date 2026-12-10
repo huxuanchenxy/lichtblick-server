@@ -1,3 +1,5 @@
 from .annonation_view import bp as bp_annotation
 from .other_view import bp as bp_other
 from .convert_view import bp as bp_convert
+from .pcanno_view import bp as bp_pcanno, register_static as register_pcanno_static
+from .user_view import bp as bp_lowcode

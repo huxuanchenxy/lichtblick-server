@@ -8,6 +8,9 @@ from app.extensions import db
 from app.views import bp_annotation
 from app.views import bp_other
 from app.views import bp_convert
+from app.views import bp_pcanno
+from app.views import register_pcanno_static
+from app.views import bp_lowcode
 from app.schedule.convert_task import start_schedule
 
 def setup_logging():
@@ -116,5 +119,12 @@ def create_app(initdb=False):
     app.register_blueprint(bp_annotation)
     app.register_blueprint(bp_other)
     app.register_blueprint(bp_convert)
+
+    # 点云标注工具（从 pointcloud 项目移植）：/api/* + 静态数据/前端
+    app.register_blueprint(bp_pcanno)
+    register_pcanno_static(app)
+
+    # 低代码平台登录用户代理接口（/pointcloud/login-user）
+    app.register_blueprint(bp_lowcode)
 
     return app

@@ -227,3 +227,8 @@ cache/
 
 # WorkBuddy local project data (not shared with the team)
 .workbuddy/
+# Point-cloud annotation runtime data (large / regenerable)
+pcanno/data/*.bin
+pcanno/data/*.bak.json
+pcanno/data/exports/
+
