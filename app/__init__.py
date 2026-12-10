@@ -46,12 +46,42 @@ def create_app(initdb=False):
     app.config['MINIO_SECRET_KEY'] = 'minioadmin' # 你的 Secret Key
     app.config['MINIO_SECURE_CONNECTION'] = False # 是否使用HTTPS
 
+    # 大文件上传专用配置：独立读 [UPLOAD_MINIO]，与上面的 [MINIO] 完全隔离。
+    # 端点/AK/SK 决定文件传到哪台 MinIO；缺段时回退到 [MINIO]，保证老环境仍能启动。
+    up_sec = 'UPLOAD_MINIO'
+    if config.has_section(up_sec):
+        app.config['UPLOAD_MINIO_ENDPOINT'] = config.get(
+            up_sec, 'endpoint',
+            fallback=f'http://{host_minio}:{port_minio}')
+        app.config['UPLOAD_MINIO_ACCESS_KEY'] = config.get(
+            up_sec, 'access_key', fallback=app.config['MINIO_ACCESS_KEY'])
+        app.config['UPLOAD_MINIO_SECRET_KEY'] = config.get(
+            up_sec, 'secret_key', fallback=app.config['MINIO_SECRET_KEY'])
+        app.config['UPLOAD_MINIO_BUCKET'] = config.get(
+            up_sec, 'bucket', fallback='drivdernet_abc')
+        app.config['UPLOAD_MINIO_SECURE'] = config.getboolean(
+            up_sec, 'secure', fallback=False)
+        app.config['UPLOAD_PRESIGN_EXPIRES'] = config.getint(
+            up_sec, 'presign_expires', fallback=3600)
+        app.config['UPLOAD_PROXY_PREFIX'] = config.get(
+            up_sec, 'proxy_prefix', fallback='/other')
+    else:
+        app.config['UPLOAD_MINIO_ENDPOINT'] = app.config['MINIO_URL']
+        app.config['UPLOAD_MINIO_ACCESS_KEY'] = app.config['MINIO_ACCESS_KEY']
+        app.config['UPLOAD_MINIO_SECRET_KEY'] = app.config['MINIO_SECRET_KEY']
+        app.config['UPLOAD_MINIO_BUCKET'] = 'drivdernet_abc'
+        app.config['UPLOAD_MINIO_SECURE'] = False
+        app.config['UPLOAD_PRESIGN_EXPIRES'] = 3600
+        app.config['UPLOAD_PROXY_PREFIX'] = '/other'
+
     # 定时任务配置
     period = config.getint('TASK', 'period')
     app.config['TASK_PERIOD'] = period
     
     # CORS(app)
-    CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length'])
+    # ETag 必须显式暴露：Uppy 分片上传后要读它做 CompleteMultipartUpload，
+    # 浏览器默认视其为 unsafe header，不暴露则报 "Missing ETag in uploadPart response headers"。
+    CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length', 'ETag'])
     
     # CORS 配置
 #     CORS(app, 
