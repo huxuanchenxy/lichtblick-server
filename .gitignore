@@ -224,3 +224,6 @@ docker/logs/
 docker/urdf
 files/
 cache/
+
+# WorkBuddy local project data (not shared with the team)
+.workbuddy/
