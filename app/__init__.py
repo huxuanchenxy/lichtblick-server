@@ -82,7 +82,9 @@ def create_app(initdb=False):
     # CORS(app)
     # ETag 必须显式暴露：Uppy 分片上传后要读它做 CompleteMultipartUpload，
     # 浏览器默认视其为 unsafe header，不暴露则报 "Missing ETag in uploadPart response headers"。
-    CORS(app, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length', 'ETag'])
+    # supports_credentials=True：浏览器 sendBeacon（取消/关页面兜底清理临时分片）的凭据模式
+    # 固定为 include，预检响应必须带 Access-Control-Allow-Credentials: true 才放行。
+    CORS(app, supports_credentials=True, expose_headers=['Accept-Ranges', 'Content-Range', 'Content-Length', 'ETag'])
     
     # CORS 配置
 #     CORS(app, 
