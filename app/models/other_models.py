@@ -1,6 +1,6 @@
 from sqlalchemy import Integer, String, SmallInteger, DateTime, Text
 from sqlalchemy.orm import Mapped, mapped_column
-from app.db import Base
+from app.models.base import Base
 
 class Options(Base):
     __tablename__ = 't_option_item'

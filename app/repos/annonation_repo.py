@@ -2,7 +2,7 @@ import os
 import time
 import json
 
-from app.db import db
+from app.extensions import db
 from app.models import Annonation, AnnonationNew
 
 

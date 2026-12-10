@@ -147,7 +147,7 @@ def run(app):
         time.sleep(1)
 
 def start_schedule(app):
-    t1 = threading.Thread(target=run, args=(app,))
+    t1 = threading.Thread(target=run, args=(app,), daemon=True)
     t1.start()
     
 

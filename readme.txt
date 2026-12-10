@@ -1,17 +1,14 @@
-pip install -U Flask-SQLAlchemy
-pymysql flask-cors
+环境安装：
 
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
 
 初始化数据库
 flask init-db
 
-
-===========================
-pip install mcap mcap-ros2-support pandas numpy opencv-python 
-pip install pyarrow minio
-
-
-pip freeze > requirements1.txt
+=====
 
 docker compose build
 docker compose up -d
