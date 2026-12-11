@@ -15,7 +15,7 @@ from app.utils.utils import parse_params, models_to_json, parse_minio_url
 from datetime import datetime, timedelta
 from app.extensions import minio_client
 from app.utils.minio_upload import (
-    presign_url, proxy_presigned, list_incomplete, abort_uploads,
+    presign_url, list_incomplete, abort_uploads,
 )
 bp = Blueprint('other', __name__, url_prefix='/other')
 
@@ -200,7 +200,7 @@ def getSteps():
     }
 
 
-# ---------------- 大文件上传：路径 A（拿签名）+ 路径 B（数据透传） ----------------
+# ---------------- 大文件上传：预签名直连 MinIO（签名/会话管理走后端，字节直传） ----------------
 @bp.route('/presign', methods=['POST'])
 def presign():
     """
@@ -230,22 +230,6 @@ def presign():
     if data and 'url' in data:
         result['url'] = data['url']  # 兼容 Uppy：data.url
     return result
-
-
-@bp.route('/s3/<path:s3_path>', methods=['GET', 'PUT', 'POST', 'DELETE', 'HEAD', 'OPTIONS'])
-def s3_proxy(s3_path):
-    """
-    MinIO 透传代理：浏览器把分片 PUT 到本接口（URL 已带签名），
-    服务端不改签名、只把 host 头换回 MinIO 并流式转发 body，响应原样回传。
-    s3_path 形如 drivdernet_abc/uploads/xxx（含桶名）。
-
-    跨域预检（OPTIONS）必须在此短路返回 200：若透传给 MinIO，MinIO 不认
-    OPTIONS 会返回非 2xx，导致浏览器 CORS 预检失败。CORS 响应头由全局
-    flask-cors 的 after_request 自动补齐。
-    """
-    if request.method == 'OPTIONS':
-        return '', 200
-    return proxy_presigned(request)
 
 
 @bp.route('/incomplete', methods=['GET'])
