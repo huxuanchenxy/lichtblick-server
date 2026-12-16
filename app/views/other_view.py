@@ -9,7 +9,7 @@ from flask import Blueprint
 
 
 from app.models import Options
-from app.repos import OtherRepo
+from app.repos import OtherRepo, DataListRepo
 
 from app.utils.utils import parse_params, models_to_json, parse_minio_url
 from datetime import datetime, timedelta
@@ -20,6 +20,32 @@ from app.utils.minio_upload import (
 bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
+repo_datalist = DataListRepo()
+
+@bp.route('/insertdatalist', methods=['POST'])
+def insertDataList():
+    """插入一条 t_datalist 数据列表记录。
+
+    body: JSON，字段与 t_datalist 列名一致，均可选；不传的字段使用示例 SQL 默认值。
+    具体业务实现见 app/repos/datalist_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        datalist_id, full_sql = repo_datalist.insert_datalist(payload)
+        logging.info(full_sql)
+        data = {"datalistId": datalist_id}
+        code = 0
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
 
 @bp.route('/getlog', methods=['GET'])
 def getLog():
