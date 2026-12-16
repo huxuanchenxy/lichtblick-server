@@ -11,6 +11,7 @@ from app.views import bp_convert
 from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
+from app.views import bp_dict
 from app.schedule.convert_task import start_schedule
 
 def setup_logging():
@@ -128,5 +129,8 @@ def create_app(initdb=False):
 
     # 低代码平台登录用户代理接口（/pointcloud/login-user）
     app.register_blueprint(bp_lowcode)
+
+    # 数据字典 CRUD（/dict）
+    app.register_blueprint(bp_dict)
 
     return app
