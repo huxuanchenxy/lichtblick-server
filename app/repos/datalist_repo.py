@@ -60,7 +60,7 @@ class DataListRepo:
             "ownerDepartment": data.get("ownerDepartment") or owner,
             "modifiedOn": data.get("modifiedOn") or now,
             "modifiedBy": data.get("modifiedBy") or owner,
-            "isDeleted": data.get("isDeleted", 1),
+            "isDeleted": data.get("isDeleted", 0),
             "c_fileLocationMinio": minio_location,
             "c_fileLocation": data.get("c_fileLocation"),
             "c_fileLocation2": data.get("c_fileLocation2"),
@@ -84,6 +84,24 @@ class DataListRepo:
         if params["autoId"] is None:
             params.pop("autoId")
         return params
+
+    def exists_by_dept_and_name(self, owner_department, filename):
+        """检查同一部门下是否已有同名且未删除的文件。
+
+        条件：ownerDepartment + c_wenjianmingcheng + isDeleted = 0
+        """
+        sql = text("""
+            SELECT 1 FROM `lowcode_copy`.`t_datalist`
+            WHERE ownerDepartment = :ownerDepartment
+              AND c_wenjianmingcheng = :c_wenjianmingcheng
+              AND isDeleted = 0
+            LIMIT 1
+        """)
+        row = db.session.execute(sql, {
+            "ownerDepartment": owner_department,
+            "c_wenjianmingcheng": filename,
+        }).first()
+        return row is not None
 
     @staticmethod
     def _format_sql_value(value):

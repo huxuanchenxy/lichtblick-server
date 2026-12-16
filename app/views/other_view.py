@@ -47,6 +47,35 @@ def insertDataList():
         "message": message
     }
 
+@bp.route('/checkfilename', methods=['POST'])
+def checkFileName():
+    """检查同一部门下文件名称是否重复。
+
+    body: {"ownerDepartment": "...", "c_wenjianmingcheng": "..."}
+    重复返回 code=-1001，不重复返回 code=0。
+    具体业务实现见 app/repos/datalist_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        owner_department = payload.get('ownerDepartment')
+        filename = payload.get('c_wenjianmingcheng')
+        exists = repo_datalist.exists_by_dept_and_name(owner_department, filename)
+        data = {"exists": exists}
+        code = -1001 if exists else 0
+        if exists:
+            message = "同一部门下文件名称已存在"
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
 @bp.route('/getlog', methods=['GET'])
 def getLog():
     data = None
