@@ -9,7 +9,7 @@ from flask import Blueprint
 
 
 from app.models import Options
-from app.repos import OtherRepo, DataListRepo
+from app.repos import OtherRepo, DataListRepo, ProjectRepo
 
 from app.utils.utils import parse_params, models_to_json, parse_minio_url
 from datetime import datetime, timedelta
@@ -21,6 +21,7 @@ bp = Blueprint('other', __name__, url_prefix='/other')
 
 repo = OtherRepo()
 repo_datalist = DataListRepo()
+repo_project = ProjectRepo()
 
 @bp.route('/insertdatalist', methods=['POST'])
 def insertDataList():
@@ -67,6 +68,30 @@ def checkFileName():
         code = -1001 if exists else 0
         if exists:
             message = "同一部门下文件名称已存在"
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
+@bp.route('/getprojectsbydept', methods=['GET', 'POST'])
+@parse_params
+def getProjectsByDept():
+    """根据部门 id 查询未删除的项目列表（xiangmuliebiaoId + c_xiangmumingcheng）。
+
+    参数：ownerDepartment（部门 id，必填）。只查 isDeleted=0 的记录。
+    支持 GET query 与 POST json/form。业务实现见 app/repos/project_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        owner_department = request.params.get('ownerDepartment')
+        data = repo_project.get_projects_by_dept(owner_department)
+        code = 0
     except Exception as e:
         message = str(e)
         logging.info(message)
