@@ -7,7 +7,7 @@ import uuid
 from app.models.base import Base
 from app.models import Options, Skill, DataProcessTask, ConvertedFiles, Device
 from sqlalchemy import text
-
+from app.extensions import db
 class OtherRepo:
     def get_Objects(self):
         data = db.session.query(Options).filter(Options.fieldName == "caozuowuti").all()

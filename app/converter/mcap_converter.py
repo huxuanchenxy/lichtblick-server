@@ -494,89 +494,101 @@ class McapDataProcess:
             episodes_processed.append(episode_processed)
         return episodes_processed
 
+def convert(bucket_name, object_name, deviceid, fileid, tasktype,
+            log, userid=None, persist=None) -> dict:
+    """转换纯函数：mcap -> LeRobot/HDF5，并把产物上传回 MinIO。
+
+    参数:
+        bucket_name/object_name: 输入对象（.bag 会自动先转 mcap）
+        deviceid: 机器人配置（t_shebei 里查 topic 映射）
+        fileid: t_datalist.datalistId，用于取标注 episode
+        tasktype: TaskType.LEROBOT / HDF5
+        persist: 可选回调 persist(userid, fileid, tasktype, position)，
+                 用于写 t_zhuanhuanliebiao；Job 场景下默认传 None（不落老表）
+    返回:
+        {"objectKey": <上传后的对象名>, "position": <预签名 JSON 字符串>}
+    失败直接抛异常，不写任何状态表。
+    """
+    log.info(f"开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
+    file_path = download_file_width_cache(bucket_name, object_name)
+
+    annotation = create_annotation_json(fileid)
+    marks = []
+    for mark in annotation["marks"]:
+        description = mark["description"]
+        starttime = mark["start_timestamp"]
+        endtime = mark["end_timestamp"]
+        if starttime and endtime:
+            marks.append({
+                "description": description,
+                "starttime": float(starttime),
+                "endtime": float(endtime),
+                "frames": []
+            })
+
+    config = create_robot_config(deviceid)
+    if not config.get('state_topic'):
+        log.info("没有配置state topic, 默认使用包含joint_states的主题")
+    if not config.get('action_topic'):
+        log.info("没有配置action topic, 默认使用包含joint_cmd的主题")
+
+    config["task_info"] = {
+        "task": annotation["task"],
+        "marks": marks
+    }
+
+    file_path = Path(bag_to_mcap(file_path))
+
+    mdp = McapDataProcess(str(file_path), config, marks, log)
+    data_processed = mdp.process()
+    config["feature"] = mdp.topic_feature
+    file_name = file_path.stem
+    output_dir = file_path.parent / file_name
+
+    if tasktype == TaskType.LEROBOT:
+        LerobotSaver(data_processed, output_dir, config).save()
+        subname = "lerobot"
+    elif tasktype == TaskType.HDF5:
+        Hdf5Saver(data_processed, output_dir, config).save()
+        subname = "hdf5"
+    else:
+        raise ValueError(f"不支持的任务类型: {tasktype}")
+
+    log.info(f"开始上传：{output_dir}")
+    parent = Path(object_name).parent.as_posix()
+    now = datetime.now().strftime("%Y%m%d_%H%M%S")
+    new_object_name = f"{parent}/{Path(object_name).stem}-{subname}-{now}.tar.gz"
+    position = upload_file(bucket_name, new_object_name, output_dir)
+
+    if persist:
+        persist(userid, fileid, tasktype, position)
+
+    log.info(f"任务完成：{bucket_name}/{new_object_name}")
+    return {"objectKey": new_object_name, "position": position}
+
+
 def mcap_convert(params):
     fileid = params["fileid"]
     userid = params["userid"]
     taskid = params["taskid"]
-    deviceid = params["deviceid"]
-    bucket_name = params["bucket_name"]
-    object_name = params["object_name"]
-    tasktype = params["tasktype"]
-    log = MemoryLog() 
+    log = MemoryLog()
     try:
-         # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
+        # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
         repoOther.update_task_status(taskid, ConvertStatus.PROCESSING);
-        log.info(f"开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
-
-        
-
-        file_path = download_file_width_cache(bucket_name, object_name)
-        annotation = create_annotation_json(fileid)
-        marks = []
-        for mark in annotation["marks"]:
-            description = mark["description"]
-            starttime = mark["start_timestamp"]
-            endtime = mark["end_timestamp"]
-            if starttime and endtime:
-                starttime = float(starttime)
-                endtime = float(endtime)
-                marks.append({
-                    "description": description,
-                    "starttime": starttime,
-                    "endtime": endtime,
-                    "frames": []
-                })
-        
-        # 创建机器人配置
-        config = create_robot_config(deviceid)
-
-        state_topic = config.get('state_topic', [])
-        action_topic = config.get('action_topic', [])
-        if len(state_topic) == 0:
-            log.info(f"没有配置state topic, 默认使用包含joint_states的主题")
-        if len(action_topic) == 0:
-            log.info(f"没有配置action topic, 默认使用包含joint_cmd的主题")
-        
-        config["task_info"] = {
-            "task": annotation["task"],
-            "marks": marks
-        }
-
-        file_path = bag_to_mcap(file_path)
-
-        mdp = McapDataProcess(file_path, config, marks, log)
-        data_processed = mdp.process()
-        config["feature"] = mdp.topic_feature
-        file_name = file_path.stem
-        output_dir = file_path.parent / file_name
-        # tasktype = 2
-        if tasktype == TaskType.LEROBOT:
-            lerobot = LerobotSaver(data_processed, output_dir, config)
-            lerobot.save()
-        elif tasktype == TaskType.HDF5:
-            hdf5 = Hdf5Saver(data_processed, output_dir, config)
-            hdf5.save()
+        convert(
+            bucket_name=params["bucket_name"],
+            object_name=params["object_name"],
+            deviceid=params["deviceid"],
+            fileid=fileid,
+            tasktype=params["tasktype"],
+            log=log,
+            userid=userid,
+            persist=repoOther.insert_converted_file,
+        )
+        repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);
     except Exception as e:
+        log.info(f"转换失败：{e}")
         repoOther.update_task_status(taskid, ConvertStatus.FAILED);
-        log.info(f"转换失败{file_path}. {e}")
+    finally:
         repoOther.insert_log(taskid, log.get_logs())
-        return
-    # 上传
-    log.info(f"开始上传：{file_path}")
-
-    p = Path(object_name)
-    subname = ""
-    if tasktype == TaskType.LEROBOT:
-        subname = "lerobot"
-    elif tasktype == TaskType.HDF5:
-        subname = "hdf5"
-    
-    now = datetime.now().strftime("%Y%m%d_%H%M%S")
-    new_filename = f"{p.stem}-{subname}-{now}.tar.gz"
-    new_object_name = str(p.parent / new_filename)
-    position = upload_file(bucket_name, new_object_name, output_dir)
-    repoOther.update_task_status(taskid, ConvertStatus.SUCCESS);
-    repoOther.insert_converted_file(userid, fileid, tasktype, position)
-    log.info(f"任务完成：{bucket_name}/{new_object_name}")
-    repoOther.insert_log(taskid, log.get_logs())
 

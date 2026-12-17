@@ -77,6 +77,65 @@ def checkFileName():
         "message": message
     }
 
+@bp.route('/updatedatalist', methods=['POST'])
+def updateDataList():
+    """按 部门 + 项目 + 文件名 更新 t_datalist 记录（只更新 isDeleted=0）。
+
+    body 需带筛选条件 ownerDepartment / c_suoshuxiangmu / c_wenjianmingcheng，
+    其余键视为要更新的业务字段（仅白名单列生效，见 datalist_repo.UPDATABLE_FIELDS）。
+    data.affected 为实际更新条数。业务实现见 app/repos/datalist_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        owner_department = payload.get('ownerDepartment')
+        project = payload.get('c_suoshuxiangmu')
+        filename = payload.get('c_wenjianmingcheng')
+        filter_keys = ('ownerDepartment', 'c_suoshuxiangmu', 'c_wenjianmingcheng')
+        updates = {k: v for k, v in payload.items() if k not in filter_keys}
+        affected = repo_datalist.update_by_dept_name_project(
+            owner_department, project, filename, updates)
+        data = {"affected": affected}
+        code = 0
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
+@bp.route('/deletedatalist', methods=['POST'])
+def deleteDataList():
+    """按 部门 + 文件名 + 项目 逻辑删除 t_datalist 记录（isDeleted 置 1）。
+
+    body: {"ownerDepartment": "...", "c_wenjianmingcheng": "...", "c_suoshuxiangmu": "..."}
+    data.affected 为实际删除条数。业务实现见 app/repos/datalist_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        owner_department = payload.get('ownerDepartment')
+        filename = payload.get('c_wenjianmingcheng')
+        project = payload.get('c_suoshuxiangmu')
+        affected = repo_datalist.delete_by_dept_name_project(
+            owner_department, filename, project)
+        data = {"affected": affected}
+        code = 0
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
 @bp.route('/getprojectsbydept', methods=['GET', 'POST'])
 @parse_params
 def getProjectsByDept():

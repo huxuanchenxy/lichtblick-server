@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""统一任务调度器：只认 t_shujujob。
+
+循环：
+  reclaim_expired()            -> 租约到期的处理中任务放回待处理
+  for each Job in registry:
+      count_running < max_running
+      claim(jobType, slots)    -> 原子认领（含依赖检查）
+      run / succeed / fail
+  t_rizhi 统一落日志
+
+并发：同一进程内用 _tick_lock 互斥（schedule 线程 + 上传后的 fast path）。
+跨实例：靠 t_shujujob.leaseUntil 防重复消费；长任务在执行期间由 heartbeat 线程续租。
+"""
+import logging
+import threading
+import time
+
+import schedule
+
+from app.repos.job_repo import JobRepo
+from app.repos.other_repo import OtherRepo
+from app.services.jobs import JobRegistry
+from app.services.jobs.base import FatalError, Job, SoftError, worker_id
+from app.utils.memory_log import MemoryLog
+
+logger = logging.getLogger(__name__)
+
+_tick_lock = threading.Lock()
+repo_job = JobRepo()
+repo_other = OtherRepo()
+
+
+def _max_concurrent_override(app, job_type: str, default: int) -> int:
+    overrides = app.config.get('JOB_MAX_RUNNING') or {}
+    return int(overrides.get(job_type, default))
+
+
+def _run_one(job_impl: Job, row: dict) -> None:
+    log = MemoryLog()
+    job_id = row["jobId"]
+    datalist_id = row["mdDatalistId"]
+    log.info(f"开始任务 {row['jobType']}：{job_id}（文件 {datalist_id}）")
+
+    # 长任务（convert 可能几小时）执行期间定期续租，避免被别的实例当掉线回收
+    stop_beat = threading.Event()
+
+    def _beat():
+        interval = max(int(job_impl.lease_seconds) // 3, 30)
+        while not stop_beat.wait(interval):
+            try:
+                repo_job.heartbeat(job_id, job_impl.lease_seconds)
+            except Exception as e:
+                logger.warning(f"任务续租失败 {job_id}: {e}")
+
+    beater = threading.Thread(target=_beat, daemon=True, name=f"job-heartbeat-{job_id[-6:]}")
+    beater.start()
+
+    result = None
+    try:
+        job_impl.before(row, log)
+        result = job_impl.run(row, log)
+        job_impl.after(row, log)
+    except SoftError as e:
+        log.info(f"任务可重试失败：{e}")
+        repo_job.fail(job_id, str(e), retryable=True)
+    except FatalError as e:
+        log.info(f"任务不可重试失败：{e}")
+        repo_job.fail(job_id, str(e), retryable=False)
+    except Exception as e:  # 未预期异常按可重试处理，交给 maxRetry 兜底
+        logger.exception(f"任务异常 {job_id}")
+        log.info(f"任务异常：{e}")
+        repo_job.fail(job_id, str(e), retryable=True)
+    else:
+        next_id = repo_job.succeed(job_id, result if isinstance(result, dict) else None)
+        log.info(f"任务成功：{job_id}" + (f"，已解锁下一环 {next_id}" if next_id else ""))
+    finally:
+        stop_beat.set()
+        try:
+            repo_other.insert_log(datalist_id, log.get_logs())
+        except Exception as e:
+            logger.warning(f"写任务日志失败 {job_id}: {e}")
+
+
+def tick(app) -> int:
+    """跑一轮调度，返回本轮执行的任务数。"""
+    if not _tick_lock.acquire(blocking=False):
+        logger.info("调度器已在运行，跳过本轮")
+        return 0
+    try:
+        with app.app_context():
+            reclaimed = repo_job.reclaim_expired()
+            if reclaimed:
+                logger.info(f"回收 {reclaimed} 个租约到期的任务")
+
+            executed = 0
+            worker = worker_id()
+            for job_type, job_impl in JobRegistry.all().items():
+                limit = _max_concurrent_override(app, job_type, job_impl.max_running)
+                running = repo_job.count_running(job_type)
+                slots = max(limit - running, 0)
+                if slots <= 0:
+                    continue
+                for row in repo_job.claim(job_type, slots, job_impl.lease_seconds, worker):
+                    _run_one(job_impl, row)
+                    executed += 1
+            return executed
+    finally:
+        _tick_lock.release()
+
+
+def tick_async(app) -> None:
+    """上传入库后立即触发一轮（不阻塞 HTTP 响应）。"""
+    def _target():
+        try:
+            tick(app)
+        except Exception:
+            logger.exception("fast path tick 失败")
+    threading.Thread(target=_target, daemon=True, name="job-tick-fastpath").start()
+
+
+def run(app):
+    period = app.config.get('TASK_PERIOD', 60)
+    schedule.every(period).seconds.do(tick, app)
+
+    # 合并任务仍走老的 t_shujuhebingrenwu，第二批之后再迁到 Job
+    try:
+        from app.schedule.convert_task import run_merge_task
+
+        def _merge():
+            with app.app_context():
+                run_merge_task()
+
+        schedule.every(period).seconds.do(_merge)
+    except Exception as e:
+        logger.warning(f"合并任务调度未加载：{e}")
+
+    logger.info(f"统一任务调度已启动，每 {period} 秒运行一次")
+    while True:
+        schedule.run_pending()
+        time.sleep(1)
+
+
+def start_schedule(app):
+    t = threading.Thread(target=run, args=(app,), daemon=True, name="job-scheduler")
+    t.start()

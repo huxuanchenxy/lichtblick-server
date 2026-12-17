@@ -12,7 +12,7 @@ from app.repos import AnnonationRepoNew, OtherRepo
 
 from app.utils.utils import parse_params, parse_minio_url
 from app.converter.mcap_converter import mcap_convert
-from app.schedule.convert_task import run_convert_task, run_merge_task, run_quality_task
+from app.schedule.convert_task import run_merge_task
 from app.converter.lerobot_merge import merge_lerobot
 from app.utils.download_minio import download_stream
 bp = Blueprint('task', __name__, url_prefix='/task')
@@ -22,12 +22,13 @@ otherRepo = OtherRepo()
 
 @bp.route('/start_convert', methods=['GET'])
 def start_convert_task():
+    """立即触发一轮统一任务调度（不再扫描老表 t_shujuchulirenwu）。"""
     code = 1
     message = ""
     try:
-        app = current_app._get_current_object()
-        t1 = threading.Thread(target=_run_convert_task, args=(app, ))
-        t1.start()
+        from flask import current_app
+        from app.schedule.job_scheduler import tick_async
+        tick_async(current_app._get_current_object())
         code = 0
     except Exception as e:
         message = str(e)
@@ -56,12 +57,13 @@ def start_merge_task():
 
 @bp.route('/start_quality', methods=['GET'])
 def start_quality_task():
+    """立即触发一轮统一任务调度（质检已并入 t_shujujob）。"""
     code = 1
     message = ""
     try:
-        app = current_app._get_current_object()
-        t1 = threading.Thread(target=_run_quality_task, args=(app, ))
-        t1.start()
+        from flask import current_app
+        from app.schedule.job_scheduler import tick_async
+        tick_async(current_app._get_current_object())
         code = 0
     except Exception as e:
         message = str(e)
@@ -71,17 +73,9 @@ def start_quality_task():
         "message": message
     }
 
-def _run_convert_task(app):
-    with app.app_context():
-        run_convert_task()
-
 def _run_merge_task(app):
     with app.app_context():
         run_merge_task()
-
-def _run_quality_task(app):
-    with app.app_context():
-        run_quality_task()
 
 
 

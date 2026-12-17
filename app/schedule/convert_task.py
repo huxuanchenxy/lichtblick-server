@@ -34,50 +34,6 @@ def parse_minio_url(url):
     
     return bucket_name, object_name
 
-def run_convert_task():  
-    # tasks_running = repoOther.get_tasks_running()
-    tasks_running = repoOther.get_convert_task_by_status(ConvertStatus.PROCESSING)
-    
-    num = len(tasks_running)
-    if num > 1:
-        logging.info(f"有{num}个转换任务正在运行。。。")
-        return
-    tasks_pendding = repoOther.get_convert_task_by_status(ConvertStatus.PENDDING)
-    
-    tasks = tasks_pendding[:3]
-    for task in tasks:
-        # taskid, fileid, c_fileLocationMinio, tasktype, c_renwuzhuangtai, deviceid = task
-        shujuchulirenwuId, c_renwuleixing, c_wenjianid = task
-        data_file = repoOther.get_convert_file_by_fileId(c_wenjianid)
-        if data_file is None:
-            logging.info(f"没有找到文件：{c_wenjianid}，跳过此文件")
-            continue
-        
-        # deviceid = ""
-        c_fileLocationMinio, deviceid = data_file
-
-        data = repoOther.get_deviceId_by_fileId(c_wenjianid)
-        
-        if data:
-            c_jiqirenshebei, caijirenwuId,c_renwumingcheng = data[0]
-            deviceid = c_jiqirenshebei
-
-        if deviceid == "":
-            logging.warning(f"数据：{c_wenjianid}没有找到关联的任务，使用默认机器人配置")
-
-        url = json.loads(c_fileLocationMinio)[0]['url']
-        bucket_name , object_name = parse_minio_url(url)
-        params = {
-            "fileid": c_wenjianid,
-            "userid": '',
-            "taskid": shujuchulirenwuId,
-            "deviceid": deviceid,
-            "bucket_name": bucket_name,
-            "object_name": object_name,
-            "tasktype": c_renwuleixing
-        }
-        mcap_convert(params)
-
 def run_merge_task():
     tasks_running = repoOther.get_merge_task_by_status(2)
     num = len(tasks_running)
@@ -113,41 +69,22 @@ def run_merge_task():
 
 
 def run_quality_task():
-    tasks_running = repoOther.get_quality_task_by_status(QualityStatus.PROCESSING)
-    max_running = 3
-    num = len(tasks_running)
-    if num >= max_running:
-        logging.info(f"有{num}个质检任务正在运行。。。")
-        return
-    tasks_pendding = repoOther.get_quality_task_by_status(QualityStatus.UNCHECK)
-    num_process = max_running - num
-    tasks = tasks_pendding[:num_process]
-    
-    for task in tasks:
-        datalistId, c_fileLocationMinio, = task
-        url = json.loads(c_fileLocationMinio)[0]['url']
-        bucket_name , object_name = parse_minio_url(url)
-        params = {
-            "fileid": datalistId,
-            "bucket_name": bucket_name,
-            "object_name": object_name,
-        }
-        macp_quality(params)
+    """已由 job_scheduler 的 QualityJob 取代（t_shujujob），保留空实现防止旧引用报错。"""
+    logging.info("run_quality_task 已废弃，质检改由 t_shujujob / QualityJob 执行")
 
 def run(app):
-    
+    """合并任务仍由 t_shujuhebingrenwu 承载，暂由 job_scheduler 调度调用。"""
     period = app.config.get('TASK_PERIOD', 60)
-    schedule.every(period).seconds.do(run_convert_task)
     schedule.every(period).seconds.do(run_merge_task)
-    schedule.every(period).seconds.do(run_quality_task)
-    logging.info(f"定时任务已启动, 每分钟运行一次转换任务")
+    logging.info(f"定时任务已启动, 每 {period} 秒运行一次合并任务")
     while True:
         with app.app_context():
             schedule.run_pending()
         time.sleep(1)
 
 def start_schedule(app):
-    t1 = threading.Thread(target=run, args=(app,), daemon=True)
-    t1.start()
+    """已由 app/schedule/job_scheduler.py 取代，保留以免外部引用断裂。"""
+    from app.schedule.job_scheduler import start_schedule as _start
+    _start(app)
     
 
