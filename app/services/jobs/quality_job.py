@@ -3,9 +3,12 @@
 
   QualityJob.run
     -> _download          从 MinIO 拉到本地缓存
-    -> check_file
+    -> check_file        只处理 mcap；.bag 由上一环 normalize 转好并回填 mcapObjectKey
          -> McapChecker.parse_mcap   逐条解码 MCAP（ROS1 + ROS2）
          -> McapChecker.run          按 DEFAULT_RULES 检查每个话题
+
+传入的不是 mcap 时（.bag 没走到 normalize 就轮到质检）视为数据异常：
+抛 FatalError，不重试、级联终止后续任务，同时防止「一个 `.bag` 被质检反复转换」。
 
 检查规则（与老 macp_quality 的 DEFAULT_RULES 等价）：
   - jointState / JointTrajectory / PoseStamped / TwistStamped 的录制时长 >= 5 秒；
@@ -25,7 +28,7 @@ from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 
 from app.constants import JobType
 from app.services.jobs.base import FatalError, Job, SoftError
-from app.services.jobs.normalize_job import _download, to_mcap
+from app.services.jobs.normalize_job import _download
 
 # ---------------------------------------------------------------- 指标
 def record_duration_sec(messages) -> float:
@@ -156,8 +159,13 @@ class McapChecker:
 
 
 def check_file(local_path, log, rules=None) -> bool:
-    """质检纯函数：输入本地 mcap（.bag 会先转 mcap），返回是否通过。"""
-    path = to_mcap(local_path)
+    """质检纯函数：输入本地 mcap 文件，返回是否通过。
+
+    只收 mcap：.bag 由上一环 normalize 转好并回填 mcapObjectKey，这里不再重复转换。
+    """
+    path = Path(local_path)
+    if path.suffix.lower() == ".bag":
+        raise FatalError(f"质检收到 .bag，前置 normalize 未生效：{path.name}")
     return McapChecker(path, log).run(rules or DEFAULT_RULES)
 
 

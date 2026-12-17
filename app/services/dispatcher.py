@@ -2,9 +2,12 @@
 """上传入库后的任务分派。
 
 规则（只按上传文件本身的后缀判断，简单固定）：
-  .bag  -> normalize -> quality        bag 先转 mcap，再质检
-  .mcap -> quality                    直接质检
+  .bag  -> normalize -> info -> quality    bag 先转 mcap，再读信息，再质检
+  .mcap -> info -> quality                 先读信息，再质检
   其它  -> 不创建任何任务，只入库
+
+info 放在 quality 前面：质检会整文件解码，耗时明显大于读元信息，
+先把轻量的信息拿给前端展示。
 
 只看「文件原样」，不看目标格式（TaskType）；convert 等后续任务以后需要时再加。
 dispatch 只写 t_shujujob，不下载/不处理；是否 commit 由调用方决定
@@ -29,8 +32,8 @@ class JobSpec:
 
 # 默认动作序列：后一条依赖前一条（enqueue_chain 串 dependsOn）
 DEFAULT_ACTIONS = {
-    FileType.BAG: [JobType.NORMALIZE, JobType.QUALITY],
-    FileType.MCAP: [JobType.QUALITY],
+    FileType.BAG: [JobType.NORMALIZE, JobType.INFO, JobType.QUALITY],
+    FileType.MCAP: [JobType.INFO, JobType.QUALITY],
     FileType.OTHER: [],
 }
 

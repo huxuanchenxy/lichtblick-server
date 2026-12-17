@@ -34,6 +34,7 @@ class JobStatus(IntEnum):
 class JobType:
     """任务类型：t_shujujob.jobType 的取值（字符串，便于扩展）。"""
     NORMALIZE = "normalize"  # 非 mcap 转 mcap
+    INFO = "info"            # 读取 mcap 元信息（时长/大小/话题）
     QUALITY = "quality"      # mcap 质检
     CONVERT = "convert"      # mcap 转 LeRobot / HDF5
     MERGE = "merge"          # 多数据集合并

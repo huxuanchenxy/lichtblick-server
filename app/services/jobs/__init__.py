@@ -7,8 +7,8 @@
   - 失败用 SoftError（可重试）/ FatalError（不可重试），其它异常按可重试处理。
 
 任务链（见 app/services/dispatcher.py）：
-  .bag  -> normalize -> quality
-  .mcap -> quality
+  .bag  -> normalize -> info -> quality
+  .mcap -> info -> quality
   其它  -> 不建任务
 
 每个 Job 单独一个文件，调用链上的函数都放在该文件里、可独立阅读：
@@ -20,13 +20,15 @@
 """
 from app.services.jobs.base import FatalError, Job, JobRegistry, SoftError
 from app.services.jobs.normalize_job import NormalizeJob
+from app.services.jobs.info_job import InfoJob
 from app.services.jobs.quality_job import QualityJob
 from app.services.jobs.convert_job import ConvertJob
 
 
 JobRegistry.register(NormalizeJob())
+JobRegistry.register(InfoJob())
 JobRegistry.register(QualityJob())
 JobRegistry.register(ConvertJob())
 
 __all__ = ["Job", "JobRegistry", "SoftError", "FatalError",
-           "NormalizeJob", "QualityJob", "ConvertJob"]
+           "NormalizeJob", "InfoJob", "QualityJob", "ConvertJob"]

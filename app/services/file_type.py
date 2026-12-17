@@ -2,8 +2,8 @@
 """源数据类型识别（决定要建哪些处理任务）。
 
 只识别「上传进来的文件本身是什么」，与「要转成什么格式」（TaskType）是两件事：
-  - FileType.MCAP   已经是 mcap                -> quality
-  - FileType.BAG    ROS1 bag，需先转 mcap     -> normalize -> quality
+  - FileType.MCAP   已经是 mcap                -> info -> quality
+  - FileType.BAG    ROS1 bag，需先转 mcap     -> normalize -> info -> quality
   - FileType.OTHER  不处理，只入库
 """
 from enum import Enum
