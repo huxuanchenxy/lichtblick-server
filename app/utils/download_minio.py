@@ -107,6 +107,14 @@ def download_lerobot(
         return local_file_path
 
 
+def upload_raw(bucket_name: str, object_name: str, local_path) -> str:
+    """上传单个文件（不压缩），返回对象名。用于 normalize 产出的 mcap。"""
+    object_name = str(object_name).replace('\\', '/')
+    minio_client.fput_object(bucket_name, object_name, str(local_path))
+    logger.info(f"已上传 {local_path} -> {bucket_name}/{object_name}")
+    return object_name
+
+
 def compress(fold):
     output = str(fold) + ".tar.gz"
     try:

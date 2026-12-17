@@ -48,6 +48,27 @@ def bag_to_mcap(filepath):
             raise RuntimeError(f"执行失败，错误码: {result.returncode}")
     else:
         return filepath
+
+
+# ---------------------------------------------------------- 纯函数版（供 Job 调用）
+def to_mcap(src_path, out_path=None):
+    """.bag -> .mcap，支持指定输出路径；非 .bag 原样返回。
+
+    与 bag_to_mcap 的区别：输出文件放哪由调用方决定（Job 需要写到独立目录再上传），
+    失败抛 RuntimeError，不打印、不写状态。
+    """
+    src = Path(src_path)
+    if src.suffix.lower() != ".bag":
+        return src
+    exe = get_mcap_command()
+    out = Path(out_path) if out_path else src.with_suffix('.mcap')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run([exe, 'convert', str(src), str(out)])
+    if result.returncode != 0:
+        raise RuntimeError(f"bag 转 mcap 失败，错误码: {result.returncode}")
+    return out
+
+
 def detect_file_format(filepath):
     """检测文件格式：返回 'rosbag' 或 'mcap'"""
     with open(filepath, 'rb') as f:

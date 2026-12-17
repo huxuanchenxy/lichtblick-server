@@ -3,3 +3,4 @@ from .other_repo import OtherRepo
 from .dict_repo import DictRepo
 from .datalist_repo import DataListRepo
 from .project_repo import ProjectRepo
+from .job_repo import JobRepo
