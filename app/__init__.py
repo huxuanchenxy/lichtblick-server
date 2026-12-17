@@ -7,11 +7,12 @@ import configparser
 from app.extensions import db
 from app.views import bp_annotation
 from app.views import bp_other
+from app.views import bp_monitor
 from app.views import bp_convert
 from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
-from app.schedule.convert_task import start_schedule
+from app.schedule.job_scheduler import start_schedule
 
 def setup_logging():
     """配置日志：同时输出到文件和终端"""
@@ -115,11 +116,16 @@ def create_app(initdb=False):
     # 初始化minio
     from app.extensions import init_minio
     init_minio(app)
+
+    # 注册后台处理 Job（统一任务表 t_shujujob）
+    from app.services import jobs as _jobs  # noqa: F401  触发 JobRegistry.register
+
     # 启动定时任务
     start_schedule(app)
 
     app.register_blueprint(bp_annotation)
     app.register_blueprint(bp_other)
+    app.register_blueprint(bp_monitor)
     app.register_blueprint(bp_convert)
 
     # 点云标注工具（从 pointcloud 项目移植）：/api/* + 静态数据/前端

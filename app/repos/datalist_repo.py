@@ -85,6 +85,41 @@ class DataListRepo:
             params.pop("autoId")
         return params
 
+    def _resolve_location(self, data, params):
+        """解析出 (bucket, objectKey)，供 Dispatcher 写进 jobParams。
+
+        不新增 t_datalist 列，优先级：
+          1) 请求体显式 c_bucket / c_objectkey
+          2) c_wenjianquanlujing（项目里是 "bucket/object"）
+          3) c_fileLocationMinio 里的预签名 URL（只解析，不下载）
+        返回 (bucket, object_key)，解析不出则为 (None, None)。
+        """
+        bucket = data.get("c_bucket")
+        object_key = data.get("c_objectkey")
+        if bucket and object_key:
+            return bucket, object_key.lstrip("/")
+
+        full = data.get("c_wenjianquanlujing") or params.get("c_wenjianquanlujing") or ""
+        if "/" in full:
+            b, _, key = full.lstrip("/").partition("/")
+            if b and key:
+                return b, key
+
+        location = data.get("c_fileLocationMinio")
+        if isinstance(location, dict):
+            url = location.get("url")
+        elif isinstance(location, list) and location:
+            first = location[0]
+            url = first.get("url") if isinstance(first, dict) else first
+        elif isinstance(location, str):
+            url = location
+        else:
+            url = None
+        if url:
+            from app.utils.utils import parse_minio_url
+            return parse_minio_url(url)
+        return None, None
+
     def exists_by_dept_and_name(self, owner_department, filename):
         """检查同一部门下是否已有同名且未删除的文件。
 
@@ -125,17 +160,47 @@ class DataListRepo:
     def insert_datalist(self, data=None):
         """插入一条 t_datalist 记录，返回 (datalistId, 整句 SQL)。"""
         params = self._build_params(data)
+        self._execute_insert(params)
+        return params["datalistId"], self.build_full_sql(params)
+
+    @staticmethod
+    def _execute_insert(params):
         columns = list(params.keys())
         col_sql = ", ".join(f"`{c}`" for c in columns)
         val_sql = ", ".join(f":{c}" for c in columns)
         sql = text(
             f"INSERT INTO `lowcode_copy`.`t_datalist` ({col_sql}) VALUES ({val_sql})"
         )
+        db.session.execute(sql, params)
+
+    def insert_datalist_with_dispatch(self, data=None, payload=None):
+        """插入 t_datalist 并按文件类型建出处理任务链（同一事务）。
+
+        返回 (datalistId, jobs, 整句 SQL)，jobs 为 [{"jobId","jobType","dependsOn"}]。
+        任何一步失败整体回滚，不会留下「有文件没任务」的记录。
+        """
+        from app.services.dispatcher import Dispatcher
+
+        data = data or {}
+        params = self._build_params(data)
+        bucket, object_key = self._resolve_location(data, params)
+        owner = data.get("createdBy") or params.get("createdBy")
 
         try:
-            db.session.execute(sql, params)
+            self._execute_insert(params)
+            jobs = Dispatcher().dispatch(
+                datalist_id=params["datalistId"],
+                filename=params["c_wenjianmingcheng"],
+                base_params={
+                    "bucket": bucket,
+                    "objectKey": object_key,
+                    "deviceId": data.get("c_suoshushebei"),
+                    "userid": owner,
+                },
+                payload=payload or data,
+            )
             db.session.commit()
         except Exception:
             db.session.rollback()
             raise
-        return params["datalistId"], self.build_full_sql(params)
+        return params["datalistId"], jobs, self.build_full_sql(params)

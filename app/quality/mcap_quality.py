@@ -143,7 +143,108 @@ def is_ros_file(filepath):
     ori = Path(filepath)
     suffix = ori.suffix
     return suffix == ".bag" or suffix == ".mcap"
-    
+
+
+DEFAULT_RULES = [
+    {
+        "name": "default quality",
+        "thresholds": [
+            {
+                "op": ">=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "jointState"
+                },
+                "value": 5,
+                "metric": "record_duration_sec",
+                "severity": "error"
+            },{
+                "op": ">=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "JointTrajectory"
+                },
+                "value": 5,
+                "metric": "record_duration_sec",
+                "severity": "error"
+            },{
+                "op": ">=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "PoseStamped"
+                },
+                "value": 5,
+                "metric": "record_duration_sec",
+                "severity": "error"
+            },{
+                "op": ">=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "TwistStamped"
+                },
+                "value": 5,
+                "metric": "record_duration_sec",
+                "severity": "error"
+            }, {
+                "op": "<=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "jointState"
+                },
+                "value": 5,
+                "metric": "timestamp_monotonic_violations",
+                "severity": "error"
+            }, {
+                "op": "<=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "JointTrajectory"
+                },
+                "value": 5,
+                "metric": "timestamp_monotonic_violations",
+                "severity": "error"
+            }, {
+                "op": "<=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "PoseStamped"
+                },
+                "value": 5,
+                "metric": "timestamp_monotonic_violations",
+                "severity": "error"
+            }, {
+                "op": "<=",
+                "type": "numeric",
+                "scope": {
+                    "type": "schema",
+                    "pattern": "TwistStamped"
+                },
+                "value": 5,
+                "metric": "timestamp_monotonic_violations",
+                "severity": "error"
+            }
+        ]
+    }
+]
+
+
+def check_file(local_path, log, rules=None) -> bool:
+    """质检纯函数：输入本地 mcap（.bag 会先转 mcap），返回是否通过。
+
+    不下载、不写状态、不写 t_rizhi；失败通过抛异常交给调用方区分可重试/不可重试。
+    """
+    path = bag_to_mcap(local_path)
+    checker = McapChecker(path, log)
+    return checker.run(rules or DEFAULT_RULES)
+
+
 def macp_quality(params):
     fileid = params["fileid"]
     bucket_name = params["bucket_name"]
@@ -160,101 +261,7 @@ def macp_quality(params):
 
         log.info(f"开始质检：{bucket_name}/{object_name}")
         file_path = download_file_width_cache(bucket_name, object_name)
-        rules = [
-            {
-                "name": "default quality",
-                "thresholds": [
-                    {
-                        "op": ">=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "jointState"
-                        },
-                        "value": 5,
-                        "metric": "record_duration_sec",
-                        "severity": "error"
-                    },{
-                        "op": ">=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "JointTrajectory"
-                        },
-                        "value": 5,
-                        "metric": "record_duration_sec",
-                        "severity": "error"
-                    },{
-                        "op": ">=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "PoseStamped"
-                        },
-                        "value": 5,
-                        "metric": "record_duration_sec",
-                        "severity": "error"
-                    },{
-                        "op": ">=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "TwistStamped"
-                        },
-                        "value": 5,
-                        "metric": "record_duration_sec",
-                        "severity": "error"
-                    }, {
-                        "op": "<=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "jointState"
-                        },
-                        "value": 5,
-                        "metric": "timestamp_monotonic_violations",
-                        "severity": "error"
-                    }, {
-                        "op": "<=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "JointTrajectory"
-                        },
-                        "value": 5,
-                        "metric": "timestamp_monotonic_violations",
-                        "severity": "error"
-                    }, {
-                        "op": "<=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "PoseStamped"
-                        },
-                        "value": 5,
-                        "metric": "timestamp_monotonic_violations",
-                        "severity": "error"
-                    }, {
-                        "op": "<=",
-                        "type": "numeric",
-                        "scope": {
-                            "type": "schema",
-                            "pattern": "TwistStamped"
-                        },
-                        "value": 5,
-                        "metric": "timestamp_monotonic_violations",
-                        "severity": "error"
-                    }
-                ]
-            }
-        ]
-        
-        file_path = bag_to_mcap(file_path)
-
-        # 创建检查器
-        checker = McapChecker(file_path, log)
-        # 运行检查
-        result = checker.run(rules)
+        result = check_file(file_path, log)
         status = QualityStatus.SUCCESS if result else QualityStatus.FAILED
         repoOther.update_quality_task_status(fileid, status);
         repoOther.insert_log(fileid, log.get_logs())
