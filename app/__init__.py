@@ -13,6 +13,7 @@ from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
 from app.schedule.job_scheduler import start_schedule
+from app.views import bp_dict
 
 def setup_logging():
     """配置日志：同时输出到文件和终端"""
@@ -134,5 +135,8 @@ def create_app(initdb=False):
 
     # 低代码平台登录用户代理接口（/pointcloud/login-user）
     app.register_blueprint(bp_lowcode)
+
+    # 数据字典 CRUD（/dict）
+    app.register_blueprint(bp_dict)
 
     return app
