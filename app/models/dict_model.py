@@ -14,7 +14,8 @@ class DictItem(Base):
       dict_type  -> c_leixing       类型
       label_zh   -> c_zhongwenmingcheng  中文名称
       label_en   -> c_yingwenmingcheng   英文名称
-      sort_order -> c_paixuhao      排序号
+      sort_order -> c_paixuhao      code（按类型自增：首个 1，后续 +1，不可编辑）
+      is_visible -> c_shifouxianshi 是否显示（1 显示 / 0 不显示，仅开发人员在库中调整）
       is_deleted -> isDeleted       逻辑删除
     """
 
@@ -33,4 +34,5 @@ class DictItem(Base):
     label_zh: Mapped[str] = mapped_column(String(200), name="c_zhongwenmingcheng")
     label_en: Mapped[str] = mapped_column(String(200), name="c_yingwenmingcheng")
     sort_order: Mapped[int] = mapped_column(Integer, name="c_paixuhao", default=0)
+    is_visible: Mapped[int] = mapped_column(SmallInteger, name="c_shifouxianshi", default=1)
     is_deleted: Mapped[int] = mapped_column(SmallInteger, name="isDeleted", default=0)

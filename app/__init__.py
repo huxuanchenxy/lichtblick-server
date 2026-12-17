@@ -12,6 +12,7 @@ from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
 from app.views import bp_dict
+from app.views import bp_robot
 from app.schedule.convert_task import start_schedule
 
 def setup_logging():
@@ -132,5 +133,8 @@ def create_app(initdb=False):
 
     # 数据字典 CRUD（/dict）
     app.register_blueprint(bp_dict)
+
+    # 机器人管理 + 数据流从表 CRUD（/robot）
+    app.register_blueprint(bp_robot)
 
     return app

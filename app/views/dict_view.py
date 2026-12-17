@@ -26,6 +26,7 @@ def item_to_dict(item):
         "label_zh": item.label_zh,
         "label_en": item.label_en,
         "sort_order": item.sort_order,
+        "is_visible": item.is_visible,
     }
 
 
@@ -88,11 +89,21 @@ def add_item():
             return {"code": 1, "data": None, "message": "类型、中文名称不能为空"}
         if repo.get_by_type_and_label(dict_type, label_zh):
             return {"code": 1, "data": None, "message": "该类型下中文名称已存在"}
+        # 当前登录用户信息（前端按 About.vue 的方式用 sessionId 获取后传入），
+        # 用于按lowcode表规范填 createdBy / ownerUser / ownerDepartment / modifiedBy。
+        user_id = (request.params.get('userId', '') or '').strip()
+        dep_id = (request.params.get('departmentId', '') or '').strip()
+        # code（c_paixuhao）由后端按类型自动生成：首个为 1，之后依次 +1；
+        # 不接收前端传入的 sortOrder，保证 code 不会被外部指定。
         data = DictItem(
             dict_type=dict_type,
             label_zh=label_zh,
             label_en=label_en,
-            sort_order=int(request.params.get('sortOrder', 0) or 0),
+            sort_order=repo.get_next_code(dict_type),
+            createdBy=user_id or None,
+            ownerUser=user_id or None,
+            ownerDepartment=dep_id or None,
+            modifiedBy=user_id or None,
         )
         repo.insert(data)
         return {"code": 0, "data": item_to_dict(data), "message": ""}
@@ -114,11 +125,14 @@ def update_item():
             return {"code": 1, "data": None, "message": "类型、中文名称不能为空"}
         if repo.get_by_type_and_label(dict_type, label_zh, exclude_id=item_id):
             return {"code": 1, "data": None, "message": "该类型下中文名称已存在"}
+        # 当前登录用户，用于刷新 modifiedBy（repo.update 内统一刷新 modifiedOn）。
+        user_id = (request.params.get('userId', '') or '').strip()
+        # code（c_paixuhao）不可编辑：更新时不包含 sort_order，保持原有值不变。
         data = {
             "dict_type": dict_type,
             "label_zh": label_zh,
             "label_en": label_en,
-            "sort_order": int(request.params.get('sortOrder', 0) or 0),
+            "modifiedBy": user_id or None,
         }
         result = repo.update(item_id, data)
         return {"code": 0, "data": result, "message": ""}
