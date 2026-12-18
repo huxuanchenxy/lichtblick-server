@@ -18,7 +18,6 @@ body 为 JSON，字段可选，不传的用默认值。前端通常传这几个�
 | `ownerDepartment` | 部门 id | `0000021-00000000000000000000000000000001` |
 | `c_wenjianmingcheng` | 文件名 | `20250717_DualPiper_Pen_02.mcap` |
 | `c_suoshuxiangmu` | 所属项目 id（写入记录，不参与查重） | `NULL` |
-| `c_fileLocationMinio` | 文件 URL 或数组 | 示例预签名 URL |
 
 其余字段（如 `c_dangqianzhuangtai`、`c_shujushichang`、`c_wenjiandaxiao` 等）都可传，不传走默认值。
 
@@ -103,8 +102,3 @@ if (uploadSucceeded) {
   })
 }
 ```
-
-## 两点提醒
-
-- 返回的是 `datalistId`，不是数据库自增 `autoId`；请保存它（目前 update/delete 用三元组定位，不用它）。
-- 这个接口是「查重即插入」，适合确认要入库时用；仅做前置校验（如选中文件时判断能否上传）请用 `/checkfilename`。
