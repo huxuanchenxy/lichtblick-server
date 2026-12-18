@@ -126,8 +126,11 @@ def updateDataList():
     调这里补 c_fileLocationMinio / c_wenjianquanlujing。更新提交后，
     后台线程按文件后缀建任务链并立即跑一轮；任务进度用 GET /other/jobs?datalistId= 查。
 
-    body 需带筛选条件 ownerDepartment / c_suoshuxiangmu / c_wenjianmingcheng，
+    定位优先级：传了 datalistId 就按它精确定位（insert 返回值，推荐）；
+    没传则回退 ownerDepartment / c_suoshuxiangmu / c_wenjianmingcheng 三元组，兼容旧调用方。
     其余键视为要更新的业务字段（仅白名单列生效，见 datalist_repo.UPDATABLE_FIELDS）。
+    c_fileLocationMinio 由后端按 c_wenjianquanlujing 自动生成签名，前端无需再传；
+    文件大小/时长（c_wenjiandaxiao/c_shujushichang/c_wenjianshichang）由其它程序提供，本接口忽略。
     可选 c_bucket / c_objectkey 显式指定 MinIO 位置，不传则从上面两列解析。
     data = {"affected": 更新条数, "datalistId": ...}；jobs 异步创建，不在这里返回。
     重复调用不会重复建任务（uk_dedupe 幂等）。
@@ -137,8 +140,8 @@ def updateDataList():
     message = ""
     try:
         payload = request.get_json(silent=True) or {}
-        affected, datalist_id = repo_datalist.update_datalist_with_dispatch(payload)
-        data = {"affected": affected, "datalistId": datalist_id}
+        affected, datalist_id, download_url = repo_datalist.update_datalist_with_dispatch(payload)
+        data = {"affected": affected, "datalistId": datalist_id, "downloadUrl": download_url}
         code = 0
     except Exception as e:
         message = str(e)
@@ -151,9 +154,11 @@ def updateDataList():
 
 @bp.route('/deletedatalist', methods=['POST'])
 def deleteDataList():
-    """按 部门 + 文件名 + 项目 逻辑删除 t_datalist 记录（isDeleted 置 1）。
+    """逻辑删除 t_datalist 记录（isDeleted 置 1）。
 
-    body: {"ownerDepartment": "...", "c_wenjianmingcheng": "...", "c_suoshuxiangmu": "..."}
+    优先按 datalistId 精确定位（insert 返回值，推荐）；不传则回退
+    部门 + 文件名 + 项目 三元组，兼容旧调用方。
+    body: {"datalistId": "..."} 或 {"ownerDepartment": "...", "c_wenjianmingcheng": "...", "c_suoshuxiangmu": "..."}
     data.affected 为实际删除条数。业务实现见 app/repos/datalist_repo.py。
     """
     data = None
@@ -161,11 +166,15 @@ def deleteDataList():
     message = ""
     try:
         payload = request.get_json(silent=True) or {}
-        owner_department = payload.get('ownerDepartment')
-        filename = payload.get('c_wenjianmingcheng')
-        project = payload.get('c_suoshuxiangmu')
-        affected = repo_datalist.delete_by_dept_name_project(
-            owner_department, filename, project)
+        datalist_id = payload.get('datalistId')
+        if datalist_id:
+            affected = repo_datalist.delete_by_datalist_id(datalist_id)
+        else:
+            owner_department = payload.get('ownerDepartment')
+            filename = payload.get('c_wenjianmingcheng')
+            project = payload.get('c_suoshuxiangmu')
+            affected = repo_datalist.delete_by_dept_name_project(
+                owner_department, filename, project)
         data = {"affected": affected}
         code = 0
     except Exception as e:

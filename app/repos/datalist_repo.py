@@ -6,6 +6,7 @@
 不需要在这里新建连接。
 """
 import json
+import logging
 import uuid
 from datetime import datetime
 
@@ -77,11 +78,12 @@ class DataListRepo:
             "c_suoshuxiangmu": data.get("c_suoshuxiangmu"),
             "c_dangqianzhuangtai": data.get("c_dangqianzhuangtai", 1),
             "c_biaozhushuliang": data.get("c_biaozhushuliang"),
-            "c_shujushichang": data.get("c_shujushichang", 0),
-            "c_wenjiandaxiao": data.get("c_wenjiandaxiao", 89.8),
+            # 文件大小/时长由其它程序提供，本链路一律留空，忽略外部传入
+            "c_shujushichang": None,
+            "c_wenjiandaxiao": None,
             "c_qingxizhuangtai": data.get("c_qingxizhuangtai", 1),
             "c_wenjianquanlujing": object_key,
-            "c_wenjianshichang": data.get("c_wenjianshichang") or "",
+            "c_wenjianshichang": None,
             "c_suoshushebei": data.get("c_suoshushebei"),
             "c_suoshurenwu": data.get("c_suoshurenwu"),
             "c_renwudongzuo": data.get("c_renwudongzuo"),
@@ -172,14 +174,46 @@ class DataListRepo:
         return 0, params["datalistId"], self.build_full_sql(params), False
 
     # 允许更新的列白名单（排除主键、筛选字段、isDeleted、createdOn）
+    # 文件大小/时长（c_wenjiandaxiao、c_shujushichang、c_wenjianshichang）
+    # 由其它程序提供，本链路不写，故移出白名单。
     UPDATABLE_FIELDS = (
         "c_fileLocationMinio", "c_fileLocation", "c_fileLocation2",
-        "c_dangqianzhuangtai", "c_biaozhushuliang", "c_shujushichang",
-        "c_wenjiandaxiao", "c_qingxizhuangtai", "c_wenjianquanlujing",
-        "c_wenjianshichang", "c_suoshushebei", "c_suoshurenwu",
+        "c_dangqianzhuangtai", "c_biaozhushuliang",
+        "c_qingxizhuangtai", "c_wenjianquanlujing",
+        "c_suoshushebei", "c_suoshurenwu",
         "c_renwudongzuo", "c_suoshuceshirenwu", "c_suolvetu",
         "modifiedBy",
     )
+
+    def _inject_download_url(self, updates):
+        """按 c_wenjianquanlujing 生成 GET 预签名下载 URL，填入 c_fileLocationMinio。
+
+        - c_wenjianquanlujing 形如 "桶/部门id/文件名"，解析出桶和 key 即可签名，
+          因此前端只要传这一个字段即可，无需再自行生成签名。
+        - 调用方已显式提供非空 c_fileLocationMinio 时跳过（幂等，不覆盖）。
+        - 签名失败只记日志、不写该字段，不阻断主流程。
+        返回生成的签名 URL（失败/跳过返回 None）。
+        """
+        full = (updates or {}).get("c_wenjianquanlujing")
+        if not full:
+            return None
+        if updates.get("c_fileLocationMinio") not in (None, ""):
+            return None
+        try:
+            from app.utils.minio_upload import presign_url
+            bucket, object_key = self._resolve_location(
+                {"c_wenjianquanlujing": full}, {})
+            if not object_key:
+                return None
+            overrides = {"bucket": bucket} if bucket else None
+            url = presign_url("GET", object_key, overrides=overrides)
+            name = object_key.rsplit("/", 1)[-1] or "file"
+            updates["c_fileLocationMinio"] = json.dumps(
+                [{"name": name, "url": url}], ensure_ascii=False)
+            return url
+        except Exception as e:
+            logging.warning("[presign] 生成下载链接失败: %s", e)
+            return None
 
     def update_datalist_with_dispatch(self, data=None):
         """先提交 t_datalist 更新，再把建任务交给后台线程异步完成。
@@ -191,21 +225,31 @@ class DataListRepo:
         建任务失败不影响已提交的地址；调度器每个周期也会照常扫 t_shujujob，
         所以异步期间挂掉只丢这一轮加速，不会丢任务（幂等键保证不重复）。
 
-        返回 (affected, datalistId)，jobs 由后台线程创建，需用 GET /other/jobs 查询。
+        返回 (affected, datalistId, downloadUrl)，downloadUrl 为后端生成的下载签名
+        （前端无需再自行调 presign）；jobs 由后台线程创建，需用 GET /other/jobs 查询。
+
+        定位优先级：传了 datalistId 就按它精确定位（insert 返回值，推荐）；
+        没传则回退 部门+项目+文件名 三元组，兼容旧调用方。
         """
         data = data or {}
+        datalist_id = data.get("datalistId")
         owner_department = data.get("ownerDepartment")
         project = data.get("c_suoshuxiangmu")
         filename = data.get("c_wenjianmingcheng")
-        filter_keys = ("ownerDepartment", "c_suoshuxiangmu", "c_wenjianmingcheng")
+        filter_keys = ("ownerDepartment", "c_suoshuxiangmu", "c_wenjianmingcheng", "datalistId")
         updates = {k: v for k, v in data.items() if k not in filter_keys}
+        # 下载签名改由后端生成：前端只传 c_wenjianquanlujing 即可
+        download_url = self._inject_download_url(updates)
 
         try:
-            affected, datalist_id, row = self._update_and_id(
-                owner_department, project, filename, updates)
+            if datalist_id:
+                affected, datalist_id, row = self._update_by_id_and_row(datalist_id, updates)
+            else:
+                affected, datalist_id, row = self._update_and_id(
+                    owner_department, project, filename, updates)
             if not datalist_id:
                 raise ValueError(
-                    f"未找到待更新的 t_datalist 记录：{owner_department}/{project}/{filename}")
+                    f"未找到待更新的 t_datalist 记录：{datalist_id or (owner_department, project, filename)}")
             db.session.commit()
         except Exception:
             db.session.rollback()
@@ -219,7 +263,7 @@ class DataListRepo:
             "userid": data.get("createdBy") or data.get("modifiedBy"),
         }
         self._dispatch_async(datalist_id, filename, base_params)
-        return affected, datalist_id
+        return affected, datalist_id, download_url
 
     @staticmethod
     def _dispatch_async(datalist_id, filename, base_params):
@@ -264,6 +308,46 @@ class DataListRepo:
         affected = self._update(owner_department, project, filename, updates)
         return affected, row["datalistId"], dict(row)
 
+    def _update_by_id_and_row(self, datalist_id, updates):
+        """按 datalistId 查出那一行再更新，返回 (affected, datalistId, row)。
+
+        用 datalistId 精确定位，不受部门/项目/文件名变更影响；查出的整行
+        同样用于解析 bucket/objectKey，口径与 _update_and_id 一致。
+        """
+        row = db.session.execute(text("""
+            SELECT * FROM `lowcode_copy`.`t_datalist`
+            WHERE datalistId = :datalistId AND isDeleted = 0
+            LIMIT 1
+        """), {"datalistId": datalist_id}).mappings().first()
+        if not row:
+            return 0, None, {}
+        affected = self._update_by_datalist_id(datalist_id, updates)
+        return affected, row["datalistId"], dict(row)
+
+    def _update_by_datalist_id(self, datalist_id, updates):
+        """仅按 datalistId 更新业务字段（isDeleted=0），返回受影响行数。"""
+        fields = [f for f in self.UPDATABLE_FIELDS if f in (updates or {})]
+        if not fields:
+            return 0
+
+        set_clause = ", ".join(f"`{f}` = :{f}" for f in fields) + ", `modifiedOn` = :modifiedOn"
+        sql = text(f"""
+            UPDATE `lowcode_copy`.`t_datalist`
+            SET {set_clause}
+            WHERE datalistId = :datalistId AND isDeleted = 0
+        """)
+        params = {}
+        for f in fields:
+            value = updates[f]
+            if isinstance(value, (dict, list)):
+                value = json.dumps(value, ensure_ascii=False)
+            params[f] = value
+        params["modifiedOn"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        params["datalistId"] = datalist_id
+
+        result = db.session.execute(sql, params)
+        return result.rowcount
+
     def update_by_dept_name_project(self, owner_department, project, filename, updates):
         """按 isDeleted=0 + 部门 + 项目 + 文件名 更新 t_datalist，返回受影响行数。
 
@@ -302,6 +386,25 @@ class DataListRepo:
         params["c_wenjianmingcheng"] = filename
 
         result = db.session.execute(sql, params)
+        return result.rowcount
+
+    def delete_by_datalist_id(self, datalist_id):
+        """按 datalistId 逻辑删除 t_datalist 记录（isDeleted 置 1）。
+
+        精确定位，不受部门/项目/文件名变化影响；只处理 isDeleted=0 的有效记录。
+        返回受影响行数。
+        """
+        sql = text("""
+            UPDATE `lowcode_copy`.`t_datalist`
+            SET isDeleted = 1
+            WHERE datalistId = :datalistId AND isDeleted = 0
+        """)
+        try:
+            result = db.session.execute(sql, {"datalistId": datalist_id})
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
         return result.rowcount
 
     def delete_by_dept_name_project(self, owner_department, filename, project):

@@ -13,13 +13,12 @@
 
 body 为 JSON，字段可选，不传的用默认值。前端通常传这几个：
 
-| 字段 | 说明 | 不传时的默认值 |
-|---|---|---|
-| `ownerDepartment` | 部门 id | `0000021-00000000000000000000000000000001` |
-| `c_wenjianmingcheng` | 文件名 | `20250717_DualPiper_Pen_02.mcap` |
-| `c_suoshuxiangmu` | 所属项目 id（写入记录，不参与查重） | `NULL` |
+| 字段 | 说明 | 
+|---|---|
+| `ownerDepartment` | 部门 id | 
+| `c_wenjianmingcheng` | 文件名 | 
+| `c_suoshuxiangmu` | 所属项目 id | 
 
-其余字段（如 `c_dangqianzhuangtai`、`c_shujushichang`、`c_wenjiandaxiao` 等）都可传，不传走默认值。
 
 ## 返回值
 
@@ -44,14 +43,14 @@ HTTP 状态码都是 `200`，用 `code` 判断结果。
 3. 文件上传**失败/取消** → `POST /deletedatalist` 逻辑删除这条记录（不删的话，同名文件下次会被判重复拦住）
 
 **`/updatedatalist`**
-- body：`ownerDepartment` + `c_suoshuxiangmu` + `c_wenjianmingcheng`（定位记录），其余键为要更新的字段，如 `c_fileLocationMinio`、`c_wenjiandaxiao`、`c_shujushichang`、`c_wenjianquanlujing` 等
-- 返回 `data.affected`（更新条数）
+- body：`datalistId`（定位记录）+ `c_wenjianquanlujing`（`桶/部门id/文件名`）
+- 下载签名由后端按 `c_wenjianquanlujing` 自动生成并写入 `c_fileLocationMinio`
+- 返回 `data.affected`（更新条数）、`data.downloadUrl`（下载签名，供前端展示）
 
 **`/deletedatalist`**
-- body：`ownerDepartment` + `c_suoshuxiangmu` + `c_wenjianmingcheng`
+- body：`{"datalistId": "..."}`
 - 返回 `data.affected`（删除条数），逻辑删除（`isDeleted` 置 1）
 
-> 这两个接口的定位条件是**部门 + 项目 + 文件名**三项，传的值必须和 `checkandinsert` 插入时一致，否则匹配不到记录。
 
 ## 调用示例
 
@@ -78,27 +77,26 @@ if (res.code !== 0) {
   // 异常：res.message
   return
 }
-const datalistId = res.data.datalistId // 保存备用
+const datalistId = res.data.datalistId // 保存，用于定位
 
-// 2. 根据上传结果收尾
+// 2. 根据上传结果收尾（都用 datalistId 定位）
 if (uploadSucceeded) {
-  // 成功 → 更新记录，回填文件路径/大小等
-  await fetch('/updatedatalist', {
+  // 成功 → 更新记录：只传 datalistId + 文件路径，签名由后端生成
+  const upd = await fetch('/updatedatalist', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      ...key,
-      c_fileLocationMinio: fileUrl,
-      c_wenjianquanlujing: objectKey,
-      c_wenjiandaxiao: file.size,
+      datalistId,
+      c_wenjianquanlujing: fullPath, // 格式：桶/部门id/文件名
     }),
-  })
+  }).then((r) => r.json())
+  const downloadUrl = upd.data?.downloadUrl // 后端生成的签名，可直接展示
 } else {
   // 失败/取消 → 逻辑删除记录
   await fetch('/deletedatalist', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(key),
+    body: JSON.stringify({ datalistId }),
   })
 }
 ```
