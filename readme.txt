@@ -37,3 +37,9 @@ value：
 30	部门及以下	ownerDepartment in (本部门+所有子部门)
 40	上级部门及以下	ownerDepartment in (上级部门+所有子部门)
 50	全部	true（不拼任何过滤）
+
+
+        if jobs:
+            from flask import current_app
+            from app.schedule.job_scheduler import tick_async
+            tick_async(current_app._get_current_object())

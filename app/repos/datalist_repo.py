@@ -103,18 +103,19 @@ class DataListRepo:
           3) c_fileLocationMinio 里的预签名 URL（只解析，不下载）
         返回 (bucket, object_key)，解析不出则为 (None, None)。
         """
-        bucket = data.get("c_bucket")
-        object_key = data.get("c_objectkey")
+        bucket = data.get("c_bucket") or (params or {}).get("c_bucket")
+        object_key = data.get("c_objectkey") or (params or {}).get("c_objectkey")
         if bucket and object_key:
             return bucket, object_key.lstrip("/")
 
         full = data.get("c_wenjianquanlujing") or params.get("c_wenjianquanlujing") or ""
+        full = full or ""
         if "/" in full:
             b, _, key = full.lstrip("/").partition("/")
             if b and key:
                 return b, key
 
-        location = data.get("c_fileLocationMinio")
+        location = data.get("c_fileLocationMinio") or params.get("c_fileLocationMinio")
         if isinstance(location, dict):
             url = location.get("url")
         elif isinstance(location, list) and location:
@@ -157,11 +158,99 @@ class DataListRepo:
         "modifiedBy",
     )
 
+    def update_datalist_with_dispatch(self, data=None):
+        """先提交 t_datalist 更新，再把建任务交给后台线程异步完成。
+
+        上传流程是「先插记录（地址为空）→ 传完 MinIO → 调这里补地址」；
+        地址写入和建任务拆成两步：
+          1) 更新并在当前请求里提交，前端立刻看到地址，不再等建任务；
+          2) 提交后由 dispatch_async 在后台线程建任务链并立即跑一轮。
+        建任务失败不影响已提交的地址；调度器每个周期也会照常扫 t_shujujob，
+        所以异步期间挂掉只丢这一轮加速，不会丢任务（幂等键保证不重复）。
+
+        返回 (affected, datalistId)，jobs 由后台线程创建，需用 GET /other/jobs 查询。
+        """
+        data = data or {}
+        owner_department = data.get("ownerDepartment")
+        project = data.get("c_suoshuxiangmu")
+        filename = data.get("c_wenjianmingcheng")
+        filter_keys = ("ownerDepartment", "c_suoshuxiangmu", "c_wenjianmingcheng")
+        updates = {k: v for k, v in data.items() if k not in filter_keys}
+
+        try:
+            affected, datalist_id, row = self._update_and_id(
+                owner_department, project, filename, updates)
+            if not datalist_id:
+                raise ValueError(
+                    f"未找到待更新的 t_datalist 记录：{owner_department}/{project}/{filename}")
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+
+        bucket, object_key = self._resolve_location(data, row)
+        base_params = {
+            "bucket": bucket,
+            "objectKey": object_key,
+            "deviceId": data.get("c_suoshushebei") or row.get("c_suoshushebei"),
+            "userid": data.get("createdBy") or data.get("modifiedBy"),
+        }
+        self._dispatch_async(datalist_id, filename, base_params)
+        return affected, datalist_id
+
+    @staticmethod
+    def _dispatch_async(datalist_id, filename, base_params):
+        """把建任务丢到后台线程；没有 app（脚本/测试环境）时就地同步建。"""
+        from flask import current_app
+
+        try:
+            app = current_app._get_current_object()
+        except RuntimeError:
+            app = None
+        if app is None:
+            from app.services.dispatcher import Dispatcher
+            Dispatcher().dispatch(datalist_id=datalist_id, filename=filename,
+                                  base_params=base_params, commit=True)
+            return
+        from app.schedule.job_scheduler import dispatch_async
+        dispatch_async(app, datalist_id, filename, base_params,
+                       created_by=base_params.get("userid"))
+
+    def _update_and_id(self, owner_department, project, filename, updates):
+        """先按条件查出那一行，再执行更新，返回 (affected, datalistId, row)。
+
+        必须先查：更新里的 modifiedOn 是秒级字符串，和库里原有的微秒值比对，
+        按 modifiedOn DESC 排序可能排错行；查出来的整行也顺带用来解析 bucket/objectKey。
+        c_suoshuxiangmu 常为 NULL，用 <=> 做 NULL 安全比较，否则 `= NULL` 永远不命中。
+        """
+        row = db.session.execute(text("""
+            SELECT * FROM `lowcode_copy`.`t_datalist`
+            WHERE ownerDepartment <=> :ownerDepartment
+              AND c_suoshuxiangmu <=> :c_suoshuxiangmu
+              AND c_wenjianmingcheng = :c_wenjianmingcheng
+              AND isDeleted = 0
+            ORDER BY createdOn DESC
+            LIMIT 1
+        """), {
+            "ownerDepartment": owner_department,
+            "c_suoshuxiangmu": project,
+            "c_wenjianmingcheng": filename,
+        }).mappings().first()
+        if not row:
+            return 0, None, {}
+        affected = self._update(owner_department, project, filename, updates)
+        return affected, row["datalistId"], dict(row)
+
     def update_by_dept_name_project(self, owner_department, project, filename, updates):
         """按 isDeleted=0 + 部门 + 项目 + 文件名 更新 t_datalist，返回受影响行数。
 
         updates: {列名: 新值}，仅 UPDATABLE_FIELDS 中的列生效；自动刷新 modifiedOn。
         """
+        affected = self._update(owner_department, project, filename, updates)
+        db.session.commit()
+        return affected
+
+    def _update(self, owner_department, project, filename, updates):
         fields = [f for f in self.UPDATABLE_FIELDS if f in (updates or {})]
         if not fields:
             return 0
@@ -170,8 +259,8 @@ class DataListRepo:
         sql = text(f"""
             UPDATE `lowcode_copy`.`t_datalist`
             SET {set_clause}
-            WHERE ownerDepartment = :ownerDepartment
-              AND c_suoshuxiangmu = :c_suoshuxiangmu
+            WHERE ownerDepartment <=> :ownerDepartment
+              AND c_suoshuxiangmu <=> :c_suoshuxiangmu
               AND c_wenjianmingcheng = :c_wenjianmingcheng
               AND isDeleted = 0
         """)
@@ -189,12 +278,7 @@ class DataListRepo:
         params["c_suoshuxiangmu"] = project
         params["c_wenjianmingcheng"] = filename
 
-        try:
-            result = db.session.execute(sql, params)
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            raise
+        result = db.session.execute(sql, params)
         return result.rowcount
 
     def delete_by_dept_name_project(self, owner_department, filename, project):
@@ -243,9 +327,18 @@ class DataListRepo:
         return f"INSERT INTO `lowcode_copy`.`t_datalist` ({col_sql}) VALUES ({val_sql});"
 
     def insert_datalist(self, data=None):
-        """插入一条 t_datalist 记录，返回 (datalistId, 整句 SQL)。"""
+        """插入一条 t_datalist 记录，返回 (datalistId, 整句 SQL)。
+
+        上传流程的第一步：此时文件还没到 MinIO，地址可为空；提交必须在这里完成，
+        否则请求结束后事务被丢弃，后面的 /updatedatalist 找不到这一行。
+        """
         params = self._build_params(data)
-        self._execute_insert(params)
+        try:
+            self._execute_insert(params)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
         return params["datalistId"], self.build_full_sql(params)
 
     @staticmethod
