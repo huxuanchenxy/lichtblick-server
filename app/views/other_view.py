@@ -37,7 +37,7 @@ def insertDataList():
     try:
         payload = request.get_json(silent=True) or {}
         datalist_id, full_sql = repo_datalist.insert_datalist(payload)
-        logging.info(full_sql)
+        logging.info("[DB %s] %s", repo_datalist.db_target(), full_sql)
         data = {"datalistId": datalist_id}
         code = 0
     except Exception as e:
@@ -51,11 +51,21 @@ def insertDataList():
 
 @bp.route('/checkfilename', methods=['POST'])
 def checkFileName():
-    """检查同一部门下文件名称是否重复。
+    """检查同一部门下文件名称是否重复（不区分项目）。
 
     body: {"ownerDepartment": "...", "c_wenjianmingcheng": "..."}
     重复返回 code=-1001，不重复返回 code=0。
     具体业务实现见 app/repos/datalist_repo.py。
+
+    为什么保留这个独立的查重接口（不直接用 /checkandinsert 合并接口替代）：
+    前端在 file-added（用户刚选中文件、还没点“上传”）时就调用本接口做前置校验，
+    用于决定是否禁用上传按钮；而真正入库（POST /insertdatalist）发生在用户点“上传”时。
+    两者时机与语义不同：查重是“预检查”，插入是“真正建记录”。
+    若改用 /checkandinsert 做前置查重，由于它内部“查重即插入”，
+    用户只要选一个没上传过的文件、还没点上传，就会被立刻插入一条记录，
+    造成未上传先入库的脏数据（只能靠 deletedatalist 事后兜底删除）。
+    此外前端 Uppy 的 onBeforeUpload 是同步钩子、不 await Promise，
+    也无法在上传前 await 合并接口来拦截。因此查重与插入必须拆开、分两个时机调用。
     """
     data = None
     code = 1
@@ -70,6 +80,36 @@ def checkFileName():
         if exists:
             message = "同一部门下文件名称已存在"
     except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
+@bp.route('/checkandinsert', methods=['POST'])
+def checkAndInsert():
+    """合并 checkfilename + insertdatalist：先查重，同部门同名(isDeleted=0、不区分项目)不重复才插入。
+
+    body: 与 insertdatalist 相同（字段均可选，走示例默认值）。
+    重复返回 code=-1001 + message；插入成功返回 code=0 + data.datalistId。
+    原有 /checkfilename 与 /insertdatalist 接口不受影响。
+    业务实现见 app/repos/datalist_repo.py。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        code, datalist_id, full_sql, exists = repo_datalist.check_then_insert(payload)
+        if exists:
+            message = "同一部门下文件名称已存在"
+        else:
+            logging.info("[DB %s] %s", repo_datalist.db_target(), full_sql)
+            data = {"datalistId": datalist_id}
+    except Exception as e:
+        code = 1
         message = str(e)
         logging.info(message)
     return {
