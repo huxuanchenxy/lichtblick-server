@@ -130,6 +130,27 @@ class DataListRepo:
             return parse_minio_url(url)
         return None, None
 
+    def get_by_id(self, datalist_id):
+        """按 datalistId 取一行（未删除），没有则返回 None。
+
+        供「前端点按钮触发 convert」这类只需要位置信息的入口用；
+        位置解析统一走 _resolve_location，避免和上传链路两套逻辑。
+        """
+        row = db.session.execute(text("""
+            SELECT * FROM `lowcode_copy`.`t_datalist`
+            WHERE datalistId = :datalistId AND isDeleted = 0
+            LIMIT 1
+        """), {"datalistId": datalist_id}).mappings().first()
+        return dict(row) if row else None
+
+    def resolve_location_by_id(self, datalist_id):
+        """按 datalistId 查出 (bucket, objectKey, filename, row)，供建任务用。"""
+        row = self.get_by_id(datalist_id)
+        if not row:
+            raise ValueError(f"未找到数据记录：{datalist_id}")
+        bucket, object_key = self._resolve_location(row, row)
+        return bucket, object_key, row.get("c_wenjianmingcheng"), row
+
     def exists_by_dept_and_name(self, owner_department, filename):
         """检查同一部门下是否已有同名且未删除的文件（不区分项目）。
 

@@ -384,6 +384,7 @@ class ConvertJob(Job):
     def run(self, job, log):
         params = job.get("jobParams") or {}
         bucket = params.get("bucket")
+        breakpoint()
         # normalize 成功后会把 mcapObjectKey 回填进来
         object_key = params.get("mcapObjectKey") or params.get("objectKey")
         if not bucket or not object_key:

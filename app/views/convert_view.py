@@ -6,6 +6,8 @@ import threading
 from flask import request, stream_with_context, Response
 from flask import Blueprint
 from flask import current_app
+from app.constants import TaskType
+from app.schedule.job_scheduler import tick_async
 import zipfile
 import tempfile
 from app.repos import AnnonationRepoNew, OtherRepo
@@ -76,6 +78,58 @@ def start_quality_task():
 def _run_merge_task(app):
     with app.app_context():
         run_merge_task()
+
+
+@bp.route('/convert', methods=['POST'])
+def dispatch_convert_task():
+    """前端点按钮导出：为一个数据创建 convert 任务（LeRobot 或 HDF5）。
+
+    body: {"datalistId": "0001003-xxx", "taskType": 2}
+          taskType: 2=LeRobot，3=HDF5；不传默认 2。
+    同一个数据的两种导出互不冲突（jobId 里带 lerobot/hdf5），重复点同一个则幂等复用。
+    返回 data = {"jobId","jobType","jobKind","dependsOn"}，进度用 GET /other/jobs 查。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        payload = request.get_json(silent=True) or {}
+        datalist_id = payload.get("datalistId")
+        if not datalist_id:
+            raise ValueError("datalistId 不能为空")
+        task_type = int(payload.get("taskType") or TaskType.LEROBOT)
+
+        from app.repos import DataListRepo
+        from app.services.dispatcher import Dispatcher
+
+        bucket, object_key, filename, row = \
+            DataListRepo().resolve_location_by_id(datalist_id)
+        if not bucket or not object_key:
+            raise ValueError(f"数据还没有 MinIO 地址：{datalist_id}")
+
+        job = Dispatcher().dispatch_convert(
+            datalist_id=datalist_id,
+            base_params={
+                "bucket": bucket,
+                "objectKey": object_key,
+                "filename": filename,
+                "deviceId": row.get("c_suoshushebei"),
+                "userid": row.get("createdBy"),
+            },
+            task_type=task_type,
+            commit=True,
+        )
+        data = job
+        code = 0
+        tick_async(current_app._get_current_object())
+    except Exception as e:
+        message = str(e)
+        logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
 
 
 

@@ -21,10 +21,10 @@ class DataJob(Base):
     __tablename__ = 't_shujujob'
     __table_args__ = (
         UniqueConstraint('jobId', name='uk_jobId'),
-        UniqueConstraint('mdDatalistId', 'jobType', 'isDeleted', name='uk_dedupe'),
         Index('idx_claim', 'status', 'jobType', 'isDeleted', 'createdOn'),
         Index('idx_depends', 'dependsOn', 'status'),
         Index('idx_lease', 'status', 'leaseUntil'),
+        Index('idx_datalist', 'mdDatalistId', 'jobType', 'isDeleted'),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, name="autoId", primary_key=True, autoincrement=True)

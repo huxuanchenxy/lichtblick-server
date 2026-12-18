@@ -130,7 +130,7 @@ def updateDataList():
     其余键视为要更新的业务字段（仅白名单列生效，见 datalist_repo.UPDATABLE_FIELDS）。
     可选 c_bucket / c_objectkey 显式指定 MinIO 位置，不传则从上面两列解析。
     data = {"affected": 更新条数, "datalistId": ...}；jobs 异步创建，不在这里返回。
-    重复调用不会重复建任务（uk_dedupe 幂等）。
+    重复调用不会重复建任务（jobId 由分派维度算 md5，uk_jobId 幂等）。
     """
     data = None
     code = 1
