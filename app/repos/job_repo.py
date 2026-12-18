@@ -6,6 +6,7 @@
   - Dispatcher.enqueue_chain 只在内存里 add，不提交（与 t_datalist 插入同事务）
   - 调度器每步单独 commit（claim / succeed / fail 各自落库）
 """
+import hashlib
 import json
 import uuid
 from datetime import datetime, timedelta
@@ -20,6 +21,18 @@ from app.models import DataJob
 
 def new_job_id() -> str:
     return f"0001018-{uuid.uuid4().hex}"
+
+
+def make_job_id(*parts) -> str:
+    """按「内容维度」生成确定性 jobId：同样的输入永远得到同一个 id。
+
+    去重就靠这个 id（uk_jobId 唯一键），不再需要 uk_dedupe：
+      normalize / info -> (datalistId)
+      convert          -> (datalistId, kind, revision)，kind=lerobot/hdf5
+    标注版本以后有了，作为 revision 参与，旧的 job 自然保留成不同行。
+    """
+    raw = "|".join(str(p) for p in parts)
+    return "0001018-" + hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 def _as_dict(row) -> dict:
@@ -44,23 +57,37 @@ class JobRepo:
         depends_on: Optional[str] = None,
         max_retry: int = 3,
         created_by: Optional[str] = None,
+        job_kind: str = "",
+        dedupe_key: Optional[tuple] = None,
         commit: bool = False,
     ) -> str:
         """追加一条待处理任务，返回 jobId。
 
-        同一文件同一类型只允许一条有效任务（uk_dedupe）：已存在时直接返回原 jobId，
-        不重复创建，因此重复调用 /insertdatalist 不会重复处理。
+        去重靠 jobId 本身（uk_jobId）：jobId 由 dedupe_key 里的维度算 md5，
+        同样的维度永远得到同一个 id，已存在时直接返回原 id，不重复创建。
+          dedupe_key 不传时按 (datalistId, jobType, jobKind) 算；
+          convert 要带 taskType，传 (datalistId, "convert", kind, revision)。
+        job_kind 只用于区分同类任务的变体（convert 的 lerobot/hdf5），
+        调度器不关心它，仍按 jobType 认领。
         """
-        existing = self._find_active(md_datalist_id, job_type)
+        if dedupe_key is None:
+            dedupe_key = (md_datalist_id, job_type, job_kind)
+        job_id = make_job_id(*dedupe_key)
+
+        existing = self.get(job_id)
         if existing:
-            return existing
+            return job_id
+
+        params = dict(job_params or {})
+        if job_kind:
+            params.setdefault("jobKind", job_kind)
 
         now = datetime.now()
         job = DataJob(
-            jobId=new_job_id(),
+            jobId=job_id,
             mdDatalistId=md_datalist_id,
             jobType=job_type,
-            jobParams=job_params or {},
+            jobParams=params,
             dependsOn=depends_on,
             status=int(JobStatus.PENDING),
             retryCount=0,
@@ -88,14 +115,15 @@ class JobRepo:
     ) -> list[dict]:
         """按顺序写入一条任务链，后一条 dependsOn 前一条。
 
-        steps: [{"jobType": "normalize", "params": {...}, "maxRetry": 3}, ...]
-        返回 [{"jobId","jobType","dependsOn"}]，与传入顺序一致。
+        steps: [{"jobType": "normalize", "jobKind": "", "params": {...}, "maxRetry": 3}, ...]
+        返回 [{"jobId","jobType","jobKind","dependsOn"}]，与传入顺序一致。
         """
         base = dict(base_params or {})
         previous: Optional[str] = None
         result = []
         for step in steps:
             params = {**base, **(step.get("params") or {})}
+            job_kind = step.get("jobKind") or ""
             job_id = self.enqueue(
                 md_datalist_id=md_datalist_id,
                 job_type=step["jobType"],
@@ -103,28 +131,18 @@ class JobRepo:
                 depends_on=previous,
                 max_retry=int(step.get("maxRetry", 3)),
                 created_by=created_by,
+                job_kind=job_kind,
             )
             result.append({
                 "jobId": job_id,
                 "jobType": step["jobType"],
+                "jobKind": job_kind,
                 "dependsOn": previous,
             })
             previous = job_id
         if commit:
             db.session.commit()
         return result
-
-    def _find_active(self, md_datalist_id: str, job_type: str) -> Optional[str]:
-        sql = text("""
-            SELECT jobId FROM `t_shujujob`
-            WHERE mdDatalistId = :mdDatalistId AND jobType = :jobType AND isDeleted = 0
-            LIMIT 1
-        """)
-        row = db.session.execute(sql, {
-            "mdDatalistId": md_datalist_id,
-            "jobType": job_type,
-        }).first()
-        return row[0] if row else None
 
     # ------------------------------------------------------------ 认领 / 心跳
     def claim(self, job_type: str, limit: int, lease_seconds: int,
@@ -214,7 +232,13 @@ class JobRepo:
             return None
         params = dict(job.get("jobParams") or {})
         if result:
-            params.update(result)
+            # convert 的产物单独存 artifactObjectKey，不覆盖 objectKey（那是源文件位置，
+            # 重跑/重新分派还要用它）
+            for key, value in result.items():
+                if key == "objectKey":
+                    params["artifactObjectKey"] = value
+                else:
+                    params[key] = value
 
         db.session.execute(text("""
             UPDATE `t_shujujob`
@@ -320,14 +344,52 @@ class JobRepo:
         return [by_id[i] for i in job_ids if i in by_id]
 
     def list_by_datalist(self, datalist_id: str) -> list[dict]:
+        """某个数据的全部任务（前端列表/详情用）。
+
+        成功的 convert 额外带一个现签的下载链接：产物 URL 是任务成功时签发、
+        7 天过期，写死在 jobParams 里迟早失效，所以每次查询都按 objectKey 重签。
+        重签失败（MinIO 不可达等）不影响任务列表本身，链接留空。
+        """
         rows = db.session.execute(text("""
             SELECT jobId, jobType, dependsOn, status, retryCount, maxRetry,
-                   errorMessage, createdOn, modifiedOn
+                   errorMessage, createdOn, modifiedOn, jobParams
             FROM `t_shujujob`
             WHERE mdDatalistId = :datalistId AND isDeleted = 0
             ORDER BY createdOn
         """), {"datalistId": datalist_id}).mappings().fetchall()
-        return [dict(r) for r in rows]
+        result = []
+        for r in rows:
+            item = dict(r)
+            params = item.pop("jobParams", None)
+            try:
+                params = json.loads(params) if isinstance(params, (str, bytes)) else (params or {})
+            except Exception:
+                params = {}
+            # convert 的 lerobot / hdf5 通过 jobKind 区分，前端据此展示「第几种导出」
+            item["jobKind"] = params.get("jobKind") or ""
+            item["taskType"] = params.get("taskType")
+            artifact = self._artifact(item, params)
+            if artifact:
+                item["artifact"] = artifact
+            result.append(item)
+        return result
+
+    def _artifact(self, job: dict, params: dict) -> Optional[dict]:
+        """已完成任务的可下载产物：{"objectKey","url"}；没有产物返回 None。"""
+        if int(job.get("status") or 0) != int(JobStatus.SUCCESS):
+            return None
+        if job.get("jobType") != JobType.CONVERT:
+            return None
+        object_key = params.get("artifactObjectKey")
+        bucket = params.get("bucket")
+        if not object_key or not bucket:
+            return None
+        try:
+            from app.services.jobs.normalize_job import _presigned_url
+
+            return {"objectKey": object_key, "url": _presigned_url(bucket, object_key)}
+        except Exception:
+            return {"objectKey": object_key, "url": None}
 
     def count_running(self, job_type: str) -> int:
         row = db.session.execute(text("""
