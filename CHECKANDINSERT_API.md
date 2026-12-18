@@ -39,17 +39,10 @@ HTTP 状态码都是 `200`，用 `code` 判断结果。
 实际是三步：先查重插入拿 `datalistId`，上传成功后 `update`，失败/取消则 `delete`。
 
 1. `POST /other/checkandinsert` → `code=0` 拿到 `datalistId`，记录已预插入
-2. 文件上传**成功** → `POST /updatedatalist` 回填字段
-3. 文件上传**失败/取消** → `POST /deletedatalist` 逻辑删除这条记录（不删的话，同名文件下次会被判重复拦住）
+2. 文件上传**成功** → `POST /other/updatedatalist` 回填字段
+3. 文件上传**失败/取消** → `POST /other/deletedatalist` 逻辑删除这条记录（不删的话，同名文件下次会被判重复拦住）
 
-**`/updatedatalist`**
-- body：`datalistId`（定位记录）+ `c_wenjianquanlujing`（`桶/部门id/文件名`）
-- 下载签名由后端按 `c_wenjianquanlujing` 自动生成并写入 `c_fileLocationMinio`
-- 返回 `data.affected`（更新条数）、`data.downloadUrl`（下载签名，供前端展示）
-
-**`/deletedatalist`**
-- body：`{"datalistId": "..."}`
-- 返回 `data.affected`（删除条数），逻辑删除（`isDeleted` 置 1）
+两个接口的 body 都是 JSON，都用第 1 步拿到的 `datalistId` 定位记录：
 
 
 ## 调用示例
@@ -82,7 +75,7 @@ const datalistId = res.data.datalistId // 保存，用于定位
 // 2. 根据上传结果收尾（都用 datalistId 定位）
 if (uploadSucceeded) {
   // 成功 → 更新记录：只传 datalistId + 文件路径，签名由后端生成
-  const upd = await fetch('/updatedatalist', {
+  const upd = await fetch('/other/updatedatalist', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -93,7 +86,7 @@ if (uploadSucceeded) {
   const downloadUrl = upd.data?.downloadUrl // 后端生成的签名，可直接展示
 } else {
   // 失败/取消 → 逻辑删除记录
-  await fetch('/deletedatalist', {
+  await fetch('/other/deletedatalist', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ datalistId }),
