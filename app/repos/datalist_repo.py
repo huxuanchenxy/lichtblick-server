@@ -130,9 +130,10 @@ class DataListRepo:
         return None, None
 
     def exists_by_dept_and_name(self, owner_department, filename):
-        """检查同一部门下是否已有同名且未删除的文件。
+        """检查同一部门下是否已有同名且未删除的文件（不区分项目）。
 
         条件：ownerDepartment + c_wenjianmingcheng + isDeleted = 0
+        同一部门下不同项目的同名文件也算重复。
         """
         sql = text("""
             SELECT 1 FROM `lowcode_copy`.`t_datalist`
@@ -146,6 +147,28 @@ class DataListRepo:
             "c_wenjianmingcheng": filename,
         }).first()
         return row is not None
+
+    def check_then_insert(self, data=None):
+        """查重 + 插入合并：同部门同名(isDeleted=0)已存在则拒绝插入（不区分项目）。
+
+        查重用的 ownerDepartment / c_wenjianmingcheng 取 _build_params 之后的值，
+        保证与最终写入的值一致（含默认值回填）。
+        返回 (code, datalistId, fullSql, exists)：
+          -1001 表示重复、未插入；0 表示插入成功。
+        """
+        params = self._build_params(data)
+        owner_department = params.get("ownerDepartment")
+        filename = params.get("c_wenjianmingcheng")
+        if self.exists_by_dept_and_name(owner_department, filename):
+            return -1001, None, None, True
+
+        try:
+            self._execute_insert(params)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+        return 0, params["datalistId"], self.build_full_sql(params), False
 
     # 允许更新的列白名单（排除主键、筛选字段、isDeleted、createdOn）
     UPDATABLE_FIELDS = (
@@ -245,8 +268,31 @@ class DataListRepo:
     def insert_datalist(self, data=None):
         """插入一条 t_datalist 记录，返回 (datalistId, 整句 SQL)。"""
         params = self._build_params(data)
-        self._execute_insert(params)
+        # 必须显式 commit：SQLAlchemy 不会自动提交，漏掉会导致 execute 成功、
+        # 日志也打印了 SQL，但实际未落库（查重 therefore 查不到，误判为不重复）。
+        try:
+            self._execute_insert(params)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
         return params["datalistId"], self.build_full_sql(params)
+
+    @staticmethod
+    def db_target():
+        """返回当前连接的数据库标识 host:port/db（不含账号密码），用于插入日志。
+
+        直接取运行时的 SQLALCHEMY_DATABASE_URI，配置变更时日志自动跟随，
+        避免硬编码导致的误导。取不到时返回占位符。
+        """
+        try:
+            from flask import current_app
+            uri = current_app.config.get('SQLALCHEMY_DATABASE_URI', '')
+            # 形如 mysql+pymysql://root:root@10.89.33.94:4001/lowcode_copy
+            loc = uri.rsplit('@', 1)[1] if '@' in uri else uri
+            return loc.split('?', 1)[0] or '(unknown db)'
+        except Exception:
+            return '(unknown db)'
 
     @staticmethod
     def _execute_insert(params):
