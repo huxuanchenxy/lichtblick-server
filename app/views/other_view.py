@@ -25,10 +25,11 @@ repo_project = ProjectRepo()
 
 @bp.route('/insertdatalist', methods=['POST'])
 def insertDataList():
-    """插入一条 t_datalist 数据列表记录。
+    """预插入一条 t_datalist 记录（此时文件还没传上 MinIO，地址可为空）。
 
     body: JSON，字段与 t_datalist 列名一致，均可选；不传的字段使用示例 SQL 默认值。
-    具体业务实现见 app/repos/datalist_repo.py。
+    这里只建记录、不建任务：没有 objectKey 分派不出有效任务参数，
+    调 /updatedatalist 补上地址时才会创建任务链。
     """
     data = None
     code = 1
@@ -119,25 +120,25 @@ def checkAndInsert():
 
 @bp.route('/updatedatalist', methods=['POST'])
 def updateDataList():
-    """按 部门 + 项目 + 文件名 更新 t_datalist 记录（只更新 isDeleted=0）。
+    """按 部门 + 项目 + 文件名 更新 t_datalist，并在地址填好后创建处理任务。
+
+    上传流程：先 /insertdatalist 插记录（地址为空）→ 前端传完 MinIO →
+    调这里补 c_fileLocationMinio / c_wenjianquanlujing。更新提交后，
+    后台线程按文件后缀建任务链并立即跑一轮；任务进度用 GET /other/jobs?datalistId= 查。
 
     body 需带筛选条件 ownerDepartment / c_suoshuxiangmu / c_wenjianmingcheng，
     其余键视为要更新的业务字段（仅白名单列生效，见 datalist_repo.UPDATABLE_FIELDS）。
-    data.affected 为实际更新条数。业务实现见 app/repos/datalist_repo.py。
+    可选 c_bucket / c_objectkey 显式指定 MinIO 位置，不传则从上面两列解析。
+    data = {"affected": 更新条数, "datalistId": ...}；jobs 异步创建，不在这里返回。
+    重复调用不会重复建任务（uk_dedupe 幂等）。
     """
     data = None
     code = 1
     message = ""
     try:
         payload = request.get_json(silent=True) or {}
-        owner_department = payload.get('ownerDepartment')
-        project = payload.get('c_suoshuxiangmu')
-        filename = payload.get('c_wenjianmingcheng')
-        filter_keys = ('ownerDepartment', 'c_suoshuxiangmu', 'c_wenjianmingcheng')
-        updates = {k: v for k, v in payload.items() if k not in filter_keys}
-        affected = repo_datalist.update_by_dept_name_project(
-            owner_department, project, filename, updates)
-        data = {"affected": affected}
+        affected, datalist_id = repo_datalist.update_datalist_with_dispatch(payload)
+        data = {"affected": affected, "datalistId": datalist_id}
         code = 0
     except Exception as e:
         message = str(e)

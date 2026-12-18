@@ -119,6 +119,33 @@ def tick_async(app) -> None:
     threading.Thread(target=_target, daemon=True, name="job-tick-fastpath").start()
 
 
+def dispatch_async(app, datalist_id, filename, base_params, created_by=None) -> None:
+    """先入库、后建任务：t_datalist 已提交后，由后台线程建任务链并立即跑一轮。
+
+    与 tick_async 的区别是它自己开 app_context（其它线程没有请求上下文），
+    所以 JobRepo 也在 app_context 里现建：模块级的 repo_job 只在 tick 的上下文中可用，
+    新线程里直接复用会因为拿不到 db.session 而失败。
+    """
+    def _target():
+        try:
+            with app.app_context():
+                from app.services.dispatcher import Dispatcher
+
+                chain = Dispatcher().dispatch(
+                    datalist_id=datalist_id,
+                    filename=filename,
+                    base_params=base_params,
+                    commit=True,
+                )
+                logger.info(f"文件 {datalist_id} 异步分派任务：{[c['jobType'] for c in chain]}")
+                
+                if chain:
+                    tick(app)
+        except Exception:
+            logger.exception(f"异步分派任务失败：{datalist_id}")
+    threading.Thread(target=_target, daemon=True, name="job-dispatch").start()
+
+
 def run(app):
     period = app.config.get('TASK_PERIOD', 60)
     schedule.every(period).seconds.do(tick, app)
