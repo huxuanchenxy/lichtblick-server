@@ -226,6 +226,10 @@ class DataListRepo:
                 {"c_wenjianquanlujing": full}, {})
             if not object_key:
                 return None
+            # 文件夹上传：c_wenjianquanlujing 是目录前缀（以 / 结尾），
+            # 没有单一对象可签名下载，跳过，避免生成无效的 GET 链接。
+            if object_key.endswith("/"):
+                return None
             overrides = {"bucket": bucket} if bucket else None
             url = presign_url("GET", object_key, overrides=overrides)
             name = object_key.rsplit("/", 1)[-1] or "file"

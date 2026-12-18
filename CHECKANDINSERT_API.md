@@ -16,9 +16,20 @@ body 为 JSON，字段可选，不传的用默认值。前端通常传这几个�
 | 字段 | 说明 | 
 |---|---|
 | `ownerDepartment` | 部门 id | 
-| `c_wenjianmingcheng` | 文件名 | 
+| `c_wenjianmingcheng` | 记录名：单文件模式=文件名；文件夹模式=文件夹名 | 
 | `c_suoshuxiangmu` | 所属项目 id | 
 
+## 文件 / 文件夹两种模式
+
+上传分两种，查重口径相同（部门 + 记录名 + 未删除），**每次上传只建一条记录**：
+
+| 模式 | `c_wenjianmingcheng`（记录名/查重键） | `c_wenjianquanlujing`（更新时传） | 下载签名 |
+|---|---|---|---|
+| 单个文件 | 文件名，如 `after.pdf` | `桶/部门id/文件名` | 后端生成，可下载 |
+| 整个文件夹 | 文件夹名，如 `zw0825` | `桶/部门id/文件夹名/`（目录前缀，结尾 `/`） | 不生成（目录无法单文件下载） |
+
+- 文件夹模式下，文件夹内所有文件按**相对路径**保留目录结构存入 MinIO（如 `部门id/zw0825/data/chunk-000/xxx.parquet`），但数据库只登记一条记录，用文件夹名查重。
+- 同一部门下同名文件夹视为重复（`code=-1001`），与文件模式一致。
 
 ## 返回值
 
@@ -83,7 +94,7 @@ if (uploadSucceeded) {
       c_wenjianquanlujing: fullPath, // 格式：桶/部门id/文件名
     }),
   }).then((r) => r.json())
-  const downloadUrl = upd.data?.downloadUrl // 后端生成的签名，可直接展示
+  const downloadUrl = upd.data?.downloadUrl // 后端生成的签名，可直接展示（文件夹模式为空）
 } else {
   // 失败/取消 → 逻辑删除记录
   await fetch('/other/deletedatalist', {
@@ -93,3 +104,12 @@ if (uploadSucceeded) {
   })
 }
 ```
+
+### 文件夹模式差异
+
+文件夹模式与上面流程完全一致，只有两处不同：
+
+1. `c_wenjianmingcheng` 传**文件夹名**（如 `zw0825`），不是某个文件名；整批文件共用这一条记录和这个查重键。
+2. 更新时 `c_wenjianquanlujing` 传**目录前缀**（`桶/部门id/文件夹名/`，结尾带 `/`），后端不会生成单文件下载签名，`downloadUrl` 为空。
+
+文件在 MinIO 中按相对路径保留完整目录结构；查重只按文件夹名判断，同部门同名文件夹会被拦截。
