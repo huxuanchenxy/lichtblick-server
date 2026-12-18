@@ -122,7 +122,22 @@ class DataListRepo:
             first = location[0]
             url = first.get("url") if isinstance(first, dict) else first
         elif isinstance(location, str):
-            url = location
+            text_value = location.strip()
+            if text_value[:1] in ("[", "{"):
+                # 老数据把整个 [{"name","url"}] 塞在这个字段里，直接当 URL 用会被
+                # urlparse 当成路径，解析出 "http:" 这种假桶名——先按 JSON 解开。
+                try:
+                    parsed = json.loads(text_value)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                    url = parsed[0].get("url")
+                elif isinstance(parsed, dict):
+                    url = parsed.get("url")
+                else:
+                    url = text_value
+            else:
+                url = text_value
         else:
             url = None
         if url:

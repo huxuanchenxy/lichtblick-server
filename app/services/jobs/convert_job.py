@@ -12,7 +12,7 @@
               -> create_episodes      按标注切 episode
               -> process_episode      抽状态 / 动作 / 图像（JPEG）
          -> LerobotSaver / Hdf5Saver  落成数据集目录
-         -> _upload_tarball           打 tar.gz 传回 MinIO，并生成 7 天预签名链接
+         -> _upload_tarball           打 tar.gz 传回 MinIO；下载链接由 /other/jobs 现签
 
 只做业务：不写 t_shujujob 状态、不写 t_rizhi、不写老的 t_zhuanhuanliebiao。
 """
@@ -341,7 +341,7 @@ class McapDataProcess:
 
 # ================================================================ 转换纯函数
 def convert(bucket_name, object_name, deviceid, fileid, tasktype, log) -> dict:
-    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey", "position"}。"""
+    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey"}。"""
     log.info(f"开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
     local = _download(bucket_name, object_name)
 
@@ -384,7 +384,6 @@ class ConvertJob(Job):
     def run(self, job, log):
         params = job.get("jobParams") or {}
         bucket = params.get("bucket")
-        breakpoint()
         # normalize 成功后会把 mcapObjectKey 回填进来
         object_key = params.get("mcapObjectKey") or params.get("objectKey")
         if not bucket or not object_key:

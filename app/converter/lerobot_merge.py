@@ -12,11 +12,6 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 from collections import defaultdict
 from app.utils.download_minio import download_lerobot, upload_file
-
-from app.repos import OtherRepo
-from app.utils.memory_log import MemoryLog
-
-repoOther = OtherRepo()
 # logger = logging.getLogger(__name__)
 
 class LeRobotMergerV21:
@@ -497,76 +492,6 @@ class LeRobotMergerV21:
 
 
 def merge_lerobot(params):
-    files = params["files"]
-    taskId = params["taskId"]
-    DATASET_PATHS = []
-    download_files = []
-    for bucket_name, object_name, fileId in files:
-        path = download_lerobot(bucket_name, object_name)
-        download_files.append((path, object_name, fileId))
-        # DATASET_PATHS.append(path)
-    
-    
-    # file1 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p1"
-    # file2 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p2"
-    # file3 = Path("download") / "uav/uploads/datalist" / "mcap_0"
-    
-    # # 要合并的数据集路径列表
-    # DATASET_PATHS = [
-    #     file1,
-    #     file2,
-    #     file3,
-    #     # 可以添加更多
-    # ]
-
-    log = MemoryLog() 
-    log.info(f"任务：{taskId}，合并文件：")
-    for path, object_name, fileId in download_files:
-        DATASET_PATHS.append(path)
-        log.info(f"fileId:{fileId}->原始：{object_name}-> 缓存{path}")
-    
-    # 合并后的输出路径
-    guid = uuid.uuid4().hex
-    output_path = Path("cache") / f"merged_{guid}"
-    OUTPUT_PATH = output_path
-    
-    # 是否覆盖已有输出
-    OVERWRITE = True
-    
-    # =============================================
-    try:
-        # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
-        param = {
-            "c_renwuzhuangtai": 2
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        merger = LeRobotMergerV21(log)
-        merger.merge_datasets(
-            dataset_paths=DATASET_PATHS,
-            output_path=OUTPUT_PATH,
-            overwrite=OVERWRITE
-        )
-
-        # 上传
-        
-        bucket_name = "uav"
-        now = datetime.now().strftime("%Y%m%d_%H%M%S")
-        object_name = Path(f"merged_{guid}") / f"merged-{now}.tar.gz"
-        log.info(f"开始上传：{OUTPUT_PATH}")
-        position = upload_file(bucket_name, object_name, OUTPUT_PATH)
-        param = {
-            "c_renwuzhuangtai": 3,
-            "c_wenjianweizhi": position
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        log.info(f"任务：{taskId}合并完成")
-        repoOther.insert_log(taskId, log.get_logs())
-    except Exception as e:
-        log.info(f"合并失败. {e}")
-        param = {
-            "c_renwuzhuangtai": 4
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        repoOther.insert_log(taskId, log.get_logs())
-        return
+    """已由 MergeJob（app/services/jobs/merge_job.py）取代，保留空实现防止旧引用报错。"""
+    logging.info("merge_lerobot 已废弃，合并改由 t_shujujob / MergeJob 执行")
     

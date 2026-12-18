@@ -7,6 +7,7 @@
       count_running < max_running
       claim(jobType, slots)    -> 原子认领（含依赖检查）
       run / succeed / fail
+      同批 convert 全部成功后自动建 merge（_maybe_merge_batch）
   t_rizhi 统一落日志
 
 并发：同一进程内用 _tick_lock 互斥（schedule 线程 + 上传后的 fast path）。
@@ -20,6 +21,7 @@ import schedule
 
 from app.repos.job_repo import JobRepo
 from app.repos.other_repo import OtherRepo
+from app.constants import JobType
 from app.services.jobs import JobRegistry
 from app.services.jobs.base import FatalError, Job, SoftError, worker_id
 from app.utils.memory_log import MemoryLog
@@ -57,6 +59,7 @@ def _run_one(job_impl: Job, row: dict) -> None:
     beater.start()
 
     result = None
+    failed = False
     try:
         job_impl.before(row, log)
         result = job_impl.run(row, log)
@@ -64,13 +67,16 @@ def _run_one(job_impl: Job, row: dict) -> None:
     except SoftError as e:
         log.info(f"任务可重试失败：{e}")
         repo_job.fail(job_id, str(e), retryable=True)
+        failed = True
     except FatalError as e:
         log.info(f"任务不可重试失败：{e}")
         repo_job.fail(job_id, str(e), retryable=False)
+        failed = True
     except Exception as e:  # 未预期异常按可重试处理，交给 maxRetry 兜底
         logger.exception(f"任务异常 {job_id}")
         log.info(f"任务异常：{e}")
         repo_job.fail(job_id, str(e), retryable=True)
+        failed = True
     else:
         next_id = repo_job.succeed(job_id, result if isinstance(result, dict) else None)
         log.info(f"任务成功：{job_id}" + (f"，已解锁下一环 {next_id}" if next_id else ""))
@@ -80,6 +86,35 @@ def _run_one(job_impl: Job, row: dict) -> None:
             repo_other.insert_log(datalist_id, log.get_logs())
         except Exception as e:
             logger.warning(f"写任务日志失败 {job_id}: {e}")
+
+    # 同一批 convert（一次请求传多个数据）全成功后自动建 merge
+    if row["jobType"] == JobType.CONVERT:
+        _maybe_merge_batch(row, log, failed)
+
+
+def _maybe_merge_batch(row: dict, log: MemoryLog, failed: bool) -> None:
+    """convert 结束时检查批次：全部成功才建 merge。
+
+    放在调度器的单次 tick 里执行，不额外开线程；失败只记日志，
+    不影响已成功的 convert（merge 也可以稍后手动补建）。
+    """
+    batch_id = (row.get("jobParams") or {}).get("batchId")
+    if not batch_id:
+        return
+    try:
+        from app.services.dispatcher import Dispatcher
+
+        if failed:
+            log.info(f"批次 {batch_id} 内有 convert 失败，不自动合并")
+            return
+        merge = Dispatcher().maybe_dispatch_merge(batch_id, commit=True)
+        if merge:
+            log.info(f"批次 {batch_id} 全部转换完成，已建合并任务 {merge['jobId']}")
+        else:
+            log.info(f"批次 {batch_id} 还有未完成的 convert，暂不合并")
+    except Exception as e:
+        logger.exception(f"批次 {batch_id} 自动合并检查失败")
+        log.info(f"自动合并检查失败：{e}")
 
 
 def tick(app) -> int:
@@ -149,18 +184,6 @@ def dispatch_async(app, datalist_id, filename, base_params, created_by=None) -> 
 def run(app):
     period = app.config.get('TASK_PERIOD', 60)
     schedule.every(period).seconds.do(tick, app)
-
-    # 合并任务仍走老的 t_shujuhebingrenwu，第二批之后再迁到 Job
-    try:
-        from app.schedule.convert_task import run_merge_task
-
-        def _merge():
-            with app.app_context():
-                run_merge_task()
-
-        schedule.every(period).seconds.do(_merge)
-    except Exception as e:
-        logger.warning(f"合并任务调度未加载：{e}")
 
     logger.info(f"统一任务调度已启动，每 {period} 秒运行一次")
     while True:

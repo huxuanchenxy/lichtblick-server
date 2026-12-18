@@ -2,7 +2,7 @@
 """.bag → .mcap 规范化 Job（自带完整调用链）。
 
   NormalizeJob.run
-    -> _download          从 MinIO 拉到本地缓存（md5(bucket/key) 分目录）
+    -> _download          从 MinIO 拉到本地缓存（md5(bucket/key/etag/size) 分目录，同名重传不会命中旧缓存）
     -> to_mcap            调 bag2mcap 可执行文件把 .bag 转成 .mcap
     -> _upload_raw        把产物传回同一 bucket
 
@@ -34,8 +34,19 @@ def _client():
 
 
 def _download(bucket: str, object_key: str) -> Path:
-    """按 md5(bucket/key) 缓存下载单个对象，返回本地路径。"""
-    cache_key = hashlib.md5(f"{bucket}/{object_key}".encode()).hexdigest()
+    """缓存下载单个对象，返回本地路径。
+
+    缓存键 = md5(bucket/key/etag/size)，etag 由对象内容决定，所以同名重传
+    （内容不同）不会命中旧缓存；找不到对象时抛 FileNotFoundError。
+    """
+    try:
+        stat = _client().stat_object(bucket, object_key)
+    except Exception as e:
+        if "NoSuchKey" in str(e) or "Not Found" in str(e):
+            raise FileNotFoundError(f"{bucket}/{object_key}") from e
+        raise
+    etag = (stat.etag or "").strip('"')
+    cache_key = hashlib.md5(f"{bucket}/{object_key}/{etag}/{stat.size}".encode()).hexdigest()
     local = Path(CACHE_DIR) / cache_key / Path(object_key).name
     if local.exists():
         return local
@@ -56,7 +67,10 @@ def _presigned_url(bucket: str, object_key: str, days: int = 7) -> str:
 
 
 def _upload_tarball(bucket: str, object_name: str, output_dir, subname: str) -> dict:
-    """把目录打成 .tar.gz 上传，返回 {"objectKey", "position"}。"""
+    """把目录打成 .tar.gz 上传，返回 {"objectKey"}。
+
+    不再带预签名 URL（会过期），下载链接由 /other/jobs 每次查询时现签。
+    """
     output_dir = Path(output_dir)
     tar_path = Path(str(output_dir) + ".tar.gz")
     with tarfile.open(tar_path, "w:gz") as tar:
@@ -68,10 +82,7 @@ def _upload_tarball(bucket: str, object_name: str, output_dir, subname: str) -> 
     now = datetime.now().strftime("%Y%m%d_%H%M%S")
     new_object_name = f"{parent}/{Path(object_name).stem}-{subname}-{now}.tar.gz"
     _upload_raw(bucket, new_object_name, tar_path)
-
-    url = _presigned_url(bucket, new_object_name)
-    position = json.dumps([{"name": Path(new_object_name).name, "url": url}])
-    return {"objectKey": new_object_name, "position": position}
+    return {"objectKey": new_object_name}
 
 
 # ---------------------------------------------------------------- bag2mcap

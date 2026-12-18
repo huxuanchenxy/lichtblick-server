@@ -262,7 +262,9 @@ class JobRepo:
             if result and "mcapObjectKey" in result:
                 next_params["mcapObjectKey"] = result["mcapObjectKey"]
             elif result and "objectKey" in result:
-                next_params.setdefault("objectKey", result["objectKey"])
+                # convert / merge 的产物就是下游要读的文件；convert 没有下游，
+                # 这里的 objectKey 不会被当成源文件位置覆盖
+                next_params["sourceObjectKey"] = result["objectKey"]
             db.session.execute(text("""
                 UPDATE `t_shujujob` SET jobParams = :jobParams WHERE jobId = :jobId
             """), {
@@ -346,7 +348,7 @@ class JobRepo:
     def list_by_datalist(self, datalist_id: str) -> list[dict]:
         """某个数据的全部任务（前端列表/详情用）。
 
-        成功的 convert 额外带一个现签的下载链接：产物 URL 是任务成功时签发、
+        成功的 convert / merge 额外带一个现签的下载链接：产物 URL 是任务成功时签发、
         7 天过期，写死在 jobParams 里迟早失效，所以每次查询都按 objectKey 重签。
         重签失败（MinIO 不可达等）不影响任务列表本身，链接留空。
         """
@@ -368,6 +370,11 @@ class JobRepo:
             # convert 的 lerobot / hdf5 通过 jobKind 区分，前端据此展示「第几种导出」
             item["jobKind"] = params.get("jobKind") or ""
             item["taskType"] = params.get("taskType")
+            # convert / merge 的产物桶（前端建合并任务时要带 bucket）
+            item["bucket"] = params.get("bucket")
+            if item.get("jobType") == JobType.MERGE:
+                # 合并输入列表太长，给前端一个精简清单
+                item["sourceIds"] = [s.get("datalistId") for s in params.get("sources") or []]
             artifact = self._artifact(item, params)
             if artifact:
                 item["artifact"] = artifact
@@ -378,7 +385,7 @@ class JobRepo:
         """已完成任务的可下载产物：{"objectKey","url"}；没有产物返回 None。"""
         if int(job.get("status") or 0) != int(JobStatus.SUCCESS):
             return None
-        if job.get("jobType") != JobType.CONVERT:
+        if job.get("jobType") not in (JobType.CONVERT, JobType.MERGE):
             return None
         object_key = params.get("artifactObjectKey")
         bucket = params.get("bucket")
@@ -390,6 +397,27 @@ class JobRepo:
             return {"objectKey": object_key, "url": _presigned_url(bucket, object_key)}
         except Exception:
             return {"objectKey": object_key, "url": None}
+
+    # ------------------------------------------------------------ 批次（同一请求发起的一组 convert）
+    def list_batch(self, batch_id: str, job_type: str = JobType.CONVERT) -> list[dict]:
+        """同一批创建的全部任务（convert 多个文件时带 jobParams.batchId）。"""
+        rows = db.session.execute(text("""
+            SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage, createdOn
+            FROM `t_shujujob`
+            WHERE jobType = :jobType AND isDeleted = 0
+              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.batchId')) = :batchId
+            ORDER BY createdOn
+        """), {"jobType": job_type, "batchId": batch_id}).mappings().fetchall()
+        return [_as_dict(r) for r in rows]
+
+    def count_batch_by_status(self, batch_id: str, status, job_type: str = JobType.CONVERT) -> int:
+        row = db.session.execute(text("""
+            SELECT COUNT(1) FROM `t_shujujob`
+            WHERE jobType = :jobType AND isDeleted = 0 AND status = :status
+              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.batchId')) = :batchId
+        """), {"jobType": job_type, "batchId": batch_id,
+                "status": int(status)}).first()
+        return int(row[0]) if row else 0
 
     def count_running(self, job_type: str) -> int:
         row = db.session.execute(text("""
