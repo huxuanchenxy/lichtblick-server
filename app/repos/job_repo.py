@@ -102,7 +102,15 @@ class JobRepo:
         )
         db.session.add(job)
         if commit:
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                # 并发下两个线程可能同时算出同一个 jobId 并都走到插入：
+                # 后到的会撞 uk_jobId。回滚后确认对方已插入，就当幂等处理。
+                db.session.rollback()
+                if self.get(job_id):
+                    return job_id
+                raise
         return job.jobId
 
     def enqueue_chain(

@@ -378,7 +378,7 @@ def convert(bucket_name, object_name, deviceid, fileid, tasktype, log) -> dict:
 class ConvertJob(Job):
     """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey", "position"}。"""
     job_type = JobType.CONVERT
-    max_running = 1
+    max_running = 3
     lease_seconds = 3600 * 6
 
     def run(self, job, log):
