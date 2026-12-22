@@ -17,6 +17,8 @@ import logging
 
 # 允许的文件后缀
 ALLOWED_EXTENSIONS = ['.mcap', '.bag']
+# 后缀 -> t_datalist.c_wenjianleixing 类型码（mcap=1、hdf5=2、bag=3、lerobot=4、图片=5）
+FILE_TYPE_CODES = {'.mcap': 1, '.bag': 3}
 CONFIG_FILE = 'upload_config.json'
 
 # ==================== 判断字符串是否包含中文字符 ====================
@@ -334,13 +336,15 @@ def upload_file(file_path, minio_client, bucket, prefix, overwrite, userid, depi
             if overwrite and (db_exist):
                 sql = """
                 UPDATE t_datalist
-                SET modifiedOn=%s, modifiedBy=%s, c_wenjiandaxiao=%s, c_shujushichang=%s, c_wenjianshichang=%s
+                SET modifiedOn=%s, modifiedBy=%s, c_wenjiandaxiao=%s, c_shujushichang=%s, c_wenjianshichang=%s,
+                    c_wenjianleixing=%s
                 WHERE c_wenjianmingcheng=%s AND ownerDepartment=%s AND isDeleted=0
                 """
                 logger.info(f"更新数据库记录: {filename}")
                 # print(f"开始更新数据库: {filename}")
                 operation = "update"
-                cursor.execute(sql, (now, userid, size_mb, duration, dur_str, filename, depid))
+                cursor.execute(sql, (now, userid, size_mb, duration, dur_str,
+                                     FILE_TYPE_CODES.get(ext), filename, depid))
             else:
                 try:
                     pre_url = minio_client.presigned_get_object(bucket, object_name, expires=timedelta(hours=1))
@@ -351,12 +355,15 @@ def upload_file(file_path, minio_client, bucket, prefix, overwrite, userid, depi
                 uid = uuid.uuid4().hex
                 datalist_id = f"0001003-{uid}"
                 loc_data = json.dumps([{"name": filename, "url": pre_url}], ensure_ascii=False)
+                # 文件类型码：本工具只处理 .mcap/.bag，后缀即可判定（mcap=1、bag=3）
+                wenjianleixing = FILE_TYPE_CODES.get(ext)
                 sql = """
                 INSERT INTO t_datalist (
                     datalistId, createdOn, createdBy, ownerUser, ownerDepartment, modifiedOn, modifiedBy,
                     c_fileLocationMinio, c_wenjianmingcheng, c_dangqianzhuangtai, c_wenjianquanlujing,
+                    c_wenjianleixing,
                     c_wenjiandaxiao, c_shujushichang, c_wenjianshichang,
-                    c_qingxizhuangtai, isDeleted) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,0)
+                    c_qingxizhuangtai, isDeleted) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,0)
                 """
                 logger.info(f"插入数据库记录: {filename}")
                 # print(f"数据开始插入数据库: {filename}")
@@ -372,6 +379,7 @@ def upload_file(file_path, minio_client, bucket, prefix, overwrite, userid, depi
                     filename,
                     1,
                     full_path,
+                    wenjianleixing,
                     size_mb,
                     duration,
                     dur_str

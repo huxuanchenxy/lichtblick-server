@@ -18,6 +18,23 @@ body 为 JSON，字段可选，不传的用默认值。前端通常传这几个�
 | `ownerDepartment` | 部门 id | 
 | `c_wenjianmingcheng` | 记录名：单文件模式=文件名；文件夹模式=文件夹名 | 
 | `c_suoshuxiangmu` | 所属项目 id | 
+| `c_wenjianleixing` | 文件类型码：mcap=1、hdf5=2、bag=3、lerobot=4、图片=5；不传写 NULL | 
+
+## 文件类型码 `c_wenjianleixing`
+
+`t_datalist.c_wenjianleixing`（smallint）标记这条记录属于哪种上传入口，取值：
+
+| 值 | 类型 | 上传模式 |
+|---|---|---|
+| 1 | MCAP 文件 | 单个文件 |
+| 2 | HDF5 文件 | 单个文件 |
+| 3 | BAG 文件 | 单个文件 |
+| 4 | LeRobot 数据集 | 整个文件夹 |
+| 5 | 图片 | 单个文件 |
+
+- 插入时必须带上该字段，`/insertdatalist` 与 `/checkandinsert` 都会写入；数字字符串（如 `"4"`）按数字入库，缺省或非法值写 `NULL`。
+- 该列已在 `UPDATABLE_FIELDS` 白名单内，`/updatedatalist` 也可再次修正。
+- 类型码不参与查重：查重口径仍是部门 + 记录名 + 未删除。
 
 ## 文件 / 文件夹两种模式
 
@@ -59,11 +76,12 @@ HTTP 状态码都是 `200`，用 `code` 判断结果。
 ## 调用示例
 
 ```javascript
-// 公共参数（部门 + 项目 + 文件名）
+// 公共参数（部门 + 项目 + 文件名 + 文件类型）
 const key = {
   ownerDepartment: '0000022-00000000000000000000000000000001',
   c_suoshuxiangmu: '0001006-9fc589d816e44e958e405ca1fdaf62d0',
   c_wenjianmingcheng: 'after.pdf',
+  c_wenjianleixing: 1, // mcap=1 / hdf5=2 / bag=3 / lerobot=4 / 图片=5
 }
 
 // 1. 查重 + 插入

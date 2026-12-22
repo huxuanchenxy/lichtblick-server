@@ -46,6 +46,14 @@ class DataListRepo:
         )
         owner = data.get("createdBy") or DEFAULT_OWNER
 
+        # 文件类型码：mcap=1、hdf5=2、bag=3、lerobot=4、图片=5。
+        # 未传/非法值留 NULL，兼容不关心该字段的旧调用方；数字字符串按数字入库。
+        wenjianleixing = data.get("c_wenjianleixing")
+        if isinstance(wenjianleixing, str) and wenjianleixing.strip().isdigit():
+            wenjianleixing = int(wenjianleixing.strip())
+        elif isinstance(wenjianleixing, bool) or not isinstance(wenjianleixing, int):
+            wenjianleixing = None
+
         # c_fileLocationMinio 支持四种写法：
         #   1) 不传            -> 使用示例中的预签名 URL（按示例包成单元素数组）
         #   2) 传空字符串 ""    -> 原样保留为空字符串（预插入阶段，等待上传成功后 update）
@@ -75,6 +83,7 @@ class DataListRepo:
             "c_fileLocation": data.get("c_fileLocation"),
             "c_fileLocation2": data.get("c_fileLocation2"),
             "c_wenjianmingcheng": filename,
+            "c_wenjianleixing": wenjianleixing,
             "c_suoshuxiangmu": data.get("c_suoshuxiangmu"),
             "c_dangqianzhuangtai": data.get("c_dangqianzhuangtai", 1),
             "c_biaozhushuliang": data.get("c_biaozhushuliang"),
@@ -228,6 +237,7 @@ class DataListRepo:
         "c_fileLocationMinio", "c_fileLocation", "c_fileLocation2",
         "c_dangqianzhuangtai", "c_biaozhushuliang",
         "c_qingxizhuangtai", "c_wenjianquanlujing",
+        "c_wenjianleixing",
         "c_suoshushebei", "c_suoshurenwu",
         "c_renwudongzuo", "c_suoshuceshirenwu", "c_suolvetu",
         "modifiedBy",
