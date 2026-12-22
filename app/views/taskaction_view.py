@@ -6,8 +6,8 @@
   - 删除为逻辑删除。
 
 业务规则：
-  - skill / objecta / objectb 均为数据字典 t_shujuzidian 的项 id，
-    分别对应类型「采集动作」「操作物体」「操作目标」。
+  - skill / objecta / objectb 存的是数据字典 t_shujuzidian 的 c_paixuhao（sort_order），
+    分别对应类型「采集动作」「操作物体」「操作目标」，不是字典 autoId。
   - 采集动作的中文名是模板，含占位符 {A} / {B}：
       {A} -> 操作物体选中值，{B} -> 操作目标选中值。
   - 含 {A} 时必须选操作物体；含 {B} 时必须选操作目标；不含则忽略对应字段。
@@ -47,27 +47,26 @@ def _format_datetime(value):
 
 
 def _label_map():
-    """当前可见字典项 id -> (中文名, 类型)，用于回填显示与占位符补全。"""
+    """当前可见字典项 (类型, c_paixuhao) -> 中文名。
+
+    不同字典类型的 c_paixuhao 会重复（都从 1 开始），因此必须以 (类型, code) 作为键，
+    避免跨类型覆盖；用于回填显示与占位符补全。
+    """
     result = {}
     try:
         for item in dict_repo.get_all():
-            result[item.id] = (item.label_zh or '', item.dict_type)
+            if item.sort_order is not None:
+                result[(item.dict_type, int(item.sort_order))] = item.label_zh or ''
     except Exception:
         pass
     return result
 
 
-def _dict_label(item_id, labels, expected_type=None):
-    """取字典项中文名；expected_type 指定时校验类型匹配。"""
+def _dict_label(item_id, labels, expected_type):
+    """按 (字典类型, c_paixuhao) 取字典项中文名；校验类型匹配。"""
     if item_id in (None, ''):
         return ''
-    info = labels.get(int(item_id))
-    if not info:
-        return ''
-    label, dtype = info
-    if expected_type and dtype != expected_type:
-        return ''
-    return label
+    return labels.get((expected_type, int(item_id)), '')
 
 
 def _fill_template(template, objecta_label, objectb_label):
