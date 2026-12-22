@@ -89,16 +89,20 @@ def list_items():
 @bp.route('/get', methods=['GET', 'POST'])
 @parse_params
 def get_item():
-    """按主表主键 id 获取机器人详情，含从表导出规则（streams）。
+    """按机器人业务主键 id（GUID，即 jiqirenguanliId）获取详情，含从表导出规则。
 
     支持 GET /robot/get?id=xx 与 POST /robot/get {"id": xx}。
-    主表按 id 查询（排除逻辑删除），从表按主表业务 ID jiqirenguanliId 关联查询。
+    id 为明道云对象业务 ID（如 0001038-27181bb13e62442da7e862f2734479dd），
+    优先按 jiqirenguanliId 查询；若为纯数字则再兼容自增 autoId。均排除逻辑删除。
+    从表按主表业务 ID jiqirenguanliId 关联查询。
     """
     try:
         item_id = str(request.params.get('id', '') or '').strip()
         if not item_id:
             return {"code": 1, "data": None, "message": "缺少 id"}
-        item = repo.get_by_id(item_id)
+        item = repo.get_by_business_id(item_id)
+        if item is None and item_id.isdigit():
+            item = repo.get_by_id(item_id)
         if not item:
             return {"code": 1, "data": None, "message": "机器人不存在"}
         data = guanli_to_dict(item)
