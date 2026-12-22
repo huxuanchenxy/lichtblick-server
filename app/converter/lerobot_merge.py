@@ -12,11 +12,6 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Set
 from collections import defaultdict
 from app.utils.download_minio import download_lerobot, upload_file
-
-from app.repos import OtherRepo
-from app.utils.memory_log import MemoryLog
-
-repoOther = OtherRepo()
 # logger = logging.getLogger(__name__)
 
 class LeRobotMergerV21:
@@ -176,6 +171,9 @@ class LeRobotMergerV21:
         """
         验证所有数据集的 features 是否一致
         如果不一致，打印详细差异并抛出异常，拒绝合并
+
+        日志/异常里的数据集名用 path.name，MergeJob 会把解压目录命名成
+        datalistId，所以这里看到的「数据集 X」就是具体的那个数据。
         """
         if len(dataset_infos) <= 1:
             self.log.info("   ✅ 只有一个数据集，无需验证")
@@ -212,9 +210,13 @@ class LeRobotMergerV21:
                 missing = base_names - f['feature_names']
                 extra = f['feature_names'] - base_names
                 if missing:
-                    error_messages.append(f"   ❌ {f['name']} 缺少特征: {sorted(missing)}")
+                    error_messages.append(
+                        f"数据集 {f['name']} 缺少特征: {sorted(missing)}"
+                    )
                 if extra:
-                    error_messages.append(f"   ❌ {f['name']} 多出特征: {sorted(extra)}")
+                    error_messages.append(
+                        f"数据集 {f['name']} 多出特征（基准 {base['name']} 没有）: {sorted(extra)}"
+                    )
                 continue  # 名称都不一致，没必要继续检查 dtype 和 shape
             
             # 检查 2: 每个特征的 dtype 和 shape 是否一致
@@ -228,8 +230,8 @@ class LeRobotMergerV21:
                 if base_dtype != curr_dtype:
                     has_error = True
                     error_messages.append(
-                        f"   ❌ {f['name']} 特征 '{key}' dtype 不一致: "
-                        f"基准={base_dtype}, 实际={curr_dtype}"
+                        f"数据集 {f['name']} 特征 '{key}' dtype 不一致: "
+                        f"基准 {base['name']}={base_dtype}, 本数据={curr_dtype}"
                     )
                 
                 # 检查 shape
@@ -238,8 +240,8 @@ class LeRobotMergerV21:
                 if base_shape != curr_shape:
                     has_error = True
                     error_messages.append(
-                        f"   ❌ {f['name']} 特征 '{key}' shape 不一致: "
-                        f"基准={base_shape}, 实际={curr_shape}"
+                        f"数据集 {f['name']} 特征 '{key}' shape 不一致: "
+                        f"基准 {base['name']}={base_shape}, 本数据={curr_shape}"
                     )
         
         # 如果有错误，打印汇总并拒绝合并
@@ -247,12 +249,17 @@ class LeRobotMergerV21:
             self.log.info("\n" + "=" * 70)
             self.log.info("❌ 合并被拒绝: features 不一致！")
             self.log.info("=" * 70)
-            self.log.info("\n".join(error_messages))
+            for msg in error_messages:
+                self.log.info(f"   ❌ {msg}")
             self.log.info("=" * 70)
+            # 异常里放全部问题，而不是只取第一条；每条都带数据集名，
+            # 前端和 t_shujujob.errorMessage 都能直接看到是哪个数据不对。
+            detail = "\n".join(f"- {msg}" for msg in error_messages)
+            names = "、".join(f['name'] for f in all_features)
             raise ValueError(
-                f"features 不一致，拒绝合并！\n"
-                f"基准数据集: {base['name']}\n"
-                f"问题详情: {error_messages[0] if error_messages else '请检查上方日志'}"
+                f"features 不一致，拒绝合并（输入：{names}）\n"
+                f"基准数据集: {base['name']}（特征 {len(base_names)} 个）\n"
+                f"问题：\n{detail}"
             )
         
         self.log.info(f"\n   ✅ 所有数据集的 features 完全一致！")
@@ -497,76 +504,6 @@ class LeRobotMergerV21:
 
 
 def merge_lerobot(params):
-    files = params["files"]
-    taskId = params["taskId"]
-    DATASET_PATHS = []
-    download_files = []
-    for bucket_name, object_name, fileId in files:
-        path = download_lerobot(bucket_name, object_name)
-        download_files.append((path, object_name, fileId))
-        # DATASET_PATHS.append(path)
-    
-    
-    # file1 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p1"
-    # file2 = Path("download") / "uav/uploads/test" / "20250717_DualPiper_Pen_02_p2"
-    # file3 = Path("download") / "uav/uploads/datalist" / "mcap_0"
-    
-    # # 要合并的数据集路径列表
-    # DATASET_PATHS = [
-    #     file1,
-    #     file2,
-    #     file3,
-    #     # 可以添加更多
-    # ]
-
-    log = MemoryLog() 
-    log.info(f"任务：{taskId}，合并文件：")
-    for path, object_name, fileId in download_files:
-        DATASET_PATHS.append(path)
-        log.info(f"fileId:{fileId}->原始：{object_name}-> 缓存{path}")
-    
-    # 合并后的输出路径
-    guid = uuid.uuid4().hex
-    output_path = Path("cache") / f"merged_{guid}"
-    OUTPUT_PATH = output_path
-    
-    # 是否覆盖已有输出
-    OVERWRITE = True
-    
-    # =============================================
-    try:
-        # 任务状态 1 未开始 2 已开始 3 任务完成 4 失败
-        param = {
-            "c_renwuzhuangtai": 2
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        merger = LeRobotMergerV21(log)
-        merger.merge_datasets(
-            dataset_paths=DATASET_PATHS,
-            output_path=OUTPUT_PATH,
-            overwrite=OVERWRITE
-        )
-
-        # 上传
-        
-        bucket_name = "uav"
-        now = datetime.now().strftime("%Y%m%d_%H%M%S")
-        object_name = Path(f"merged_{guid}") / f"merged-{now}.tar.gz"
-        log.info(f"开始上传：{OUTPUT_PATH}")
-        position = upload_file(bucket_name, object_name, OUTPUT_PATH)
-        param = {
-            "c_renwuzhuangtai": 3,
-            "c_wenjianweizhi": position
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        log.info(f"任务：{taskId}合并完成")
-        repoOther.insert_log(taskId, log.get_logs())
-    except Exception as e:
-        log.info(f"合并失败. {e}")
-        param = {
-            "c_renwuzhuangtai": 4
-        }
-        repoOther.update_merge_task_status(taskId, param)
-        repoOther.insert_log(taskId, log.get_logs())
-        return
+    """已由 MergeJob（app/services/jobs/merge_job.py）取代，保留空实现防止旧引用报错。"""
+    logging.info("merge_lerobot 已废弃，合并改由 t_shujujob / MergeJob 执行")
     

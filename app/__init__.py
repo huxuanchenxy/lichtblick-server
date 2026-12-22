@@ -13,8 +13,10 @@ from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
 from app.schedule.job_scheduler import start_schedule
+from app.services.jobs import JobRegistry
 from app.views import bp_dict 
 from app.views import bp_robot
+from app.views import bp_taskaction
 from app.schedule.convert_task import start_schedule 
 
 def setup_logging():
@@ -34,6 +36,9 @@ def setup_logging():
 
 def create_app(initdb=False):
     app = Flask(__name__, instance_relative_config=True)
+    # 保留接口返回字段的插入顺序（如机器人导出 JSON 希望按表单字段顺序展示，
+    # 而不是被默认按 Unicode 排序）。前端均按 key 取值，不受影响。
+    app.json.sort_keys = False
 
     config = configparser.ConfigParser()
     # 读取 INI 文件
@@ -84,6 +89,27 @@ def create_app(initdb=False):
     # 定时任务配置
     period = config.getint('TASK', 'period')
     app.config['TASK_PERIOD'] = period
+    # 每种任务同时运行的上限；config.ini [TASK] 里的同名项可覆盖，
+    # 没写就用 Job 类自己的 max_running（见 app/services/jobs/*.py）
+    max_running = {
+        "convert": 3,     # LeRobot 转换吃内存，按机器内存调
+        "merge": 1,       # 合并要读全部输入，保持串行
+        "normalize": 2,
+    }
+    # [TASK] 下除 period 外的项都当作某类任务的并发上限；
+    # 类型名以 JobRegistry 为准（info/quality 没写默认值但也合法），
+    # 注册表里没有的 key 是写错了，记一条 warning 后忽略。
+    if config.has_section('TASK'):
+        known = set(JobRegistry.all())
+        for key, _ in config.items('TASK'):
+            if key == 'period':
+                continue
+            if key not in known:
+                logging.warning(f"config.ini [TASK] 里有未知任务类型 {key!r}，已忽略"
+                                f"（可用：{', '.join(sorted(known))}）")
+                continue
+            max_running[key] = config.getint('TASK', key)
+    app.config['JOB_MAX_RUNNING'] = max_running
     
     # CORS(app)
     # ETag 必须显式暴露：Uppy 分片上传后要读它做 CompleteMultipartUpload，
@@ -143,5 +169,8 @@ def create_app(initdb=False):
 
     # 机器人管理 + 数据流从表 CRUD（/robot）
     app.register_blueprint(bp_robot)
+
+    # 任务动作 CRUD（/taskaction）
+    app.register_blueprint(bp_taskaction)
 
     return app

@@ -124,7 +124,22 @@ class DataListRepo:
             first = location[0]
             url = first.get("url") if isinstance(first, dict) else first
         elif isinstance(location, str):
-            url = location
+            text_value = location.strip()
+            if text_value[:1] in ("[", "{"):
+                # 老数据把整个 [{"name","url"}] 塞在这个字段里，直接当 URL 用会被
+                # urlparse 当成路径，解析出 "http:" 这种假桶名——先按 JSON 解开。
+                try:
+                    parsed = json.loads(text_value)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                    url = parsed[0].get("url")
+                elif isinstance(parsed, dict):
+                    url = parsed.get("url")
+                else:
+                    url = text_value
+            else:
+                url = text_value
         else:
             url = None
         if url:
@@ -152,6 +167,18 @@ class DataListRepo:
             raise ValueError(f"未找到数据记录：{datalist_id}")
         bucket, object_key = self._resolve_location(row, row)
         return bucket, object_key, row.get("c_wenjianmingcheng"), row
+
+    def get_names(self, datalist_ids):
+        """批量取 datalistId -> 上传名称（c_wenjianmingcheng），导出记录里用来显示是哪些数据。"""
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return {}
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        rows = db.session.execute(text(f"""
+            SELECT datalistId, c_wenjianmingcheng FROM `lowcode_copy`.`t_datalist`
+            WHERE datalistId IN ({in_ids})
+        """), {"d%d" % n: v for n, v in enumerate(ids)}).mappings().fetchall()
+        return {r["datalistId"]: r["c_wenjianmingcheng"] for r in rows}
 
     def exists_by_dept_and_name(self, owner_department, filename):
         """检查同一部门下是否已有同名且未删除的文件（不区分项目）。

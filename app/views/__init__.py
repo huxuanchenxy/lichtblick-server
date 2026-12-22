@@ -6,3 +6,4 @@ from .pcanno_view import bp as bp_pcanno, register_static as register_pcanno_sta
 from .user_view import bp as bp_lowcode
 from .dict_view import bp as bp_dict
 from .robot_view import bp as bp_robot
+from .taskaction_view import bp as bp_taskaction
