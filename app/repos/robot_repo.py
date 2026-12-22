@@ -32,7 +32,7 @@ class RobotRepo:
         return (
             db.session.query(JiqirenGuanli)
             .filter(JiqirenGuanli.is_deleted == 0)
-            .order_by(JiqirenGuanli.id)
+            .order_by(JiqirenGuanli.id.desc())
             .all()
         )
 
@@ -58,6 +58,27 @@ class RobotRepo:
         if exclude_id not in (None, ''):
             query = query.filter(JiqirenGuanli.id != exclude_id)
         return query.first() is not None
+
+    def ensure_unique_name(self, name):
+        """复制/导入时用：名称已存在则追加 _copy，再冲突追加 _copy2、_copy3…"""
+        if not name or not self.name_exists(name):
+            return name
+        candidate = f"{name}_copy"
+        i = 2
+        while self.name_exists(candidate):
+            candidate = f"{name}_copy{i}"
+            i += 1
+        return candidate
+
+    def get_by_ids(self, ids):
+        """按主键批量取主表记录（排除逻辑删除），保持传入顺序无关。"""
+        if not ids:
+            return []
+        return (
+            db.session.query(JiqirenGuanli)
+            .filter(JiqirenGuanli.id.in_(ids), JiqirenGuanli.is_deleted == 0)
+            .all()
+        )
 
     def insert(self, data, user_id=None, dep_id=None):
         data.jiqirenguanliId = f"{GUANLI_ENTITY_PREFIX}-{uuid.uuid4().hex}"
@@ -96,6 +117,30 @@ class RobotRepo:
         )
         db.session.commit()
         return 1
+
+    def delete_batch(self, ids):
+        """按主键批量逻辑删除机器人（含级联删除其从表），单事务，返回实际删除条数。"""
+        if not ids:
+            return 0
+        items = self.get_by_ids(ids)
+        if not items:
+            return 0
+        now = datetime.now()
+        guanli_ids = [i.jiqirenguanliId for i in items]
+        for item in items:
+            item.is_deleted = 1
+            item.modifiedOn = now
+        if guanli_ids:
+            (
+                db.session.query(JiqirenStream)
+                .filter(
+                    JiqirenStream.guanli_id.in_(guanli_ids),
+                    JiqirenStream.is_deleted == 0,
+                )
+                .update({'is_deleted': 1, 'modifiedOn': now}, synchronize_session=False)
+            )
+        db.session.commit()
+        return len(items)
 
     # ---------- 从表 ----------
     def get_streams(self, guanli_id):
@@ -148,3 +193,25 @@ class RobotRepo:
 
     def delete_stream(self, stream_id):
         return self.update_stream(stream_id, {'is_deleted': 1})
+
+    # ---------- 批量：复制 / 导入（单事务） ----------
+    def insert_full(self, robot, streams, user_id=None, dep_id=None):
+        """插入一台机器人及其全部导出规则（单事务）。
+
+        robot/streams 为已构造好的 ORM 对象；本方法负责补齐业务 ID、系统字段、is_deleted。
+        streams 的 guanli_id 必须已在外部指向 robot.jiqirenguanliId。
+        """
+        robot.jiqirenguanliId = f"{GUANLI_ENTITY_PREFIX}-{uuid.uuid4().hex}"
+        _user_fields(robot, user_id, dep_id, with_owner=True)
+        robot.is_deleted = 0
+        db.session.add(robot)
+        for s in streams:
+            # 外键统一指向本方法新生成的业务 ID，调用方无需关心
+            s.guanli_id = robot.jiqirenguanliId
+            s.jiqirenStreamId = f"{STREAM_ENTITY_PREFIX}-{uuid.uuid4().hex}"
+            _user_fields(s, user_id, None, with_owner=False)
+            s.is_deleted = 0
+            db.session.add(s)
+        db.session.commit()
+        return robot
+

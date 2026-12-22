@@ -15,6 +15,7 @@ from app.views import bp_lowcode
 from app.schedule.job_scheduler import start_schedule
 from app.views import bp_dict 
 from app.views import bp_robot
+from app.views import bp_taskaction
 from app.schedule.convert_task import start_schedule 
 
 def setup_logging():
@@ -34,6 +35,9 @@ def setup_logging():
 
 def create_app(initdb=False):
     app = Flask(__name__, instance_relative_config=True)
+    # 保留接口返回字段的插入顺序（如机器人导出 JSON 希望按表单字段顺序展示，
+    # 而不是被默认按 Unicode 排序）。前端均按 key 取值，不受影响。
+    app.json.sort_keys = False
 
     config = configparser.ConfigParser()
     # 读取 INI 文件
@@ -143,5 +147,8 @@ def create_app(initdb=False):
 
     # 机器人管理 + 数据流从表 CRUD（/robot）
     app.register_blueprint(bp_robot)
+
+    # 任务动作 CRUD（/taskaction）
+    app.register_blueprint(bp_taskaction)
 
     return app
