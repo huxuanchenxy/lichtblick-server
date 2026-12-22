@@ -1,6 +1,6 @@
 """机器人管理 CRUD 接口（url_prefix=/robot）。
 
-主表 t_jiqirenguanli：list/add/update/delete
+主表 t_jiqirenguanli：list/get/add/update/delete
 从表 t_jiqirenstream：streams/stream-add/stream-update/stream-delete（一对多）
 响应统一 {code, data, message}，code=0 成功；删除为逻辑删除。
 """
@@ -81,6 +81,39 @@ def stream_to_dict(item):
 def list_items():
     try:
         data = [guanli_to_dict(i) for i in repo.get_all()]
+        return {"code": 0, "data": data, "message": ""}
+    except Exception as e:
+        return {"code": 1, "data": None, "message": str(e)}
+
+
+@bp.route('/get', methods=['GET', 'POST'])
+@parse_params
+def get_item():
+    """按机器人业务主键 id（GUID，即 jiqirenguanliId）获取详情，含从表导出规则。
+
+    支持 GET /robot/get?id=xx 与 POST /robot/get {"id": xx}。
+    id 为明道云对象业务 ID（如 0001038-27181bb13e62442da7e862f2734479dd），
+    优先按 jiqirenguanliId 查询；若为纯数字则再兼容自增 autoId。均排除逻辑删除。
+    从表按主表业务 ID jiqirenguanliId 关联查询。
+    返回值的 modelId / decodeType 由字典 c_paixuhao 转为字典名称，便于直接阅读。
+    """
+    try:
+        item_id = str(request.params.get('id', '') or '').strip()
+        if not item_id:
+            return {"code": 1, "data": None, "message": "缺少 id"}
+        item = repo.get_by_business_id(item_id)
+        if item is None and item_id.isdigit():
+            item = repo.get_by_id(item_id)
+        if not item:
+            return {"code": 1, "data": None, "message": "机器人不存在"}
+        data = guanli_to_dict(item)
+        data['modelId'] = _dict_id_to_name(DICT_TYPE_MODEL, data.get('modelId'))
+        streams = []
+        for s in repo.get_streams(item.jiqirenguanliId):
+            sd = stream_to_dict(s)
+            sd['decodeType'] = _dict_id_to_name(DICT_TYPE_DECODE, sd.get('decodeType'))
+            streams.append(sd)
+        data['streams'] = streams
         return {"code": 0, "data": data, "message": ""}
     except Exception as e:
         return {"code": 1, "data": None, "message": str(e)}
@@ -305,37 +338,41 @@ DICT_TYPE_DECODE = '解码类型'
 
 
 def _dict_maps(dict_type):
-    """构建某字典类型的 id->name / name->id 映射，缓存在一次请求内避免重复查库。
+    """构建某字典类型的 code(c_paixuhao)->name / name->code 映射，缓存在一次请求内。
 
-    name->id 同时收录：中文名、英文名、字典 code（c_paixuhao），键统一 strip +
-    小写，便于导入时做宽容匹配（大小写/空格/中英文写法差异都能识别）。
+    业务表（机器人型号 c_jiqirenxinghao、解码类型 c_jiemaleixing）存的是字典
+    c_paixuhao（sort_order），不是字典 autoId。
+    name->code 同时收录中文名、英文名、code，键统一 strip + 小写，便于导入宽容匹配。
     """
     cache = getattr(g, '_robot_dict_maps', None)
     if cache is None:
         cache = {}
         g._robot_dict_maps = cache
     if dict_type not in cache:
-        id_to_name, name_to_id = {}, {}
+        code_to_name, name_to_code = {}, {}
         for item in DictRepo().get_all(dict_type):
-            id_to_name[str(item.id)] = item.label_zh
-            for name in (item.label_zh, item.label_en, item.sort_order):
+            code = item.sort_order
+            if code is None:
+                continue
+            code_to_name[str(code)] = item.label_zh
+            for name in (item.label_zh, item.label_en, code):
                 if name is not None and str(name).strip():
-                    name_to_id[str(name).strip().lower()] = item.id
-        cache[dict_type] = (id_to_name, name_to_id)
+                    name_to_code[str(name).strip().lower()] = code
+        cache[dict_type] = (code_to_name, name_to_code)
     return cache[dict_type]
 
 
 def _dict_id_to_name(dict_type, value):
-    """字典 id -> name（中文名）；空值或查不到时原样返回。"""
+    """字典 code(c_paixuhao) -> name（中文名）；空值或查不到时原样返回。"""
     if value is None or value == '':
         return value
-    id_to_name, _ = _dict_maps(dict_type)
-    return id_to_name.get(str(value), value)
+    code_to_name, _ = _dict_maps(dict_type)
+    return code_to_name.get(str(value), value)
 
 
 def _dict_name_to_id(dict_type, value):
-    """字典 name -> id；兼容中文名/英文名/字典 code，忽略大小写与空格。
-    已是数字（旧格式）或查不到时原样返回。"""
+    """字典 name -> code(c_paixuhao)；兼容中文名/英文名/数字 code，忽略大小写与空格。
+    已是数字或查不到时原样返回。"""
     if value is None or value == '':
         return value
     # 旧格式存的本身就是数字 id，直接保留
