@@ -1,6 +1,6 @@
 """机器人管理 CRUD 接口（url_prefix=/robot）。
 
-主表 t_jiqirenguanli：list/add/update/delete
+主表 t_jiqirenguanli：list/get/add/update/delete
 从表 t_jiqirenstream：streams/stream-add/stream-update/stream-delete（一对多）
 响应统一 {code, data, message}，code=0 成功；删除为逻辑删除。
 """
@@ -81,6 +81,28 @@ def stream_to_dict(item):
 def list_items():
     try:
         data = [guanli_to_dict(i) for i in repo.get_all()]
+        return {"code": 0, "data": data, "message": ""}
+    except Exception as e:
+        return {"code": 1, "data": None, "message": str(e)}
+
+
+@bp.route('/get', methods=['GET', 'POST'])
+@parse_params
+def get_item():
+    """按主表主键 id 获取机器人详情，含从表导出规则（streams）。
+
+    支持 GET /robot/get?id=xx 与 POST /robot/get {"id": xx}。
+    主表按 id 查询（排除逻辑删除），从表按主表业务 ID jiqirenguanliId 关联查询。
+    """
+    try:
+        item_id = str(request.params.get('id', '') or '').strip()
+        if not item_id:
+            return {"code": 1, "data": None, "message": "缺少 id"}
+        item = repo.get_by_id(item_id)
+        if not item:
+            return {"code": 1, "data": None, "message": "机器人不存在"}
+        data = guanli_to_dict(item)
+        data['streams'] = [stream_to_dict(s) for s in repo.get_streams(item.jiqirenguanliId)]
         return {"code": 0, "data": data, "message": ""}
     except Exception as e:
         return {"code": 1, "data": None, "message": str(e)}
