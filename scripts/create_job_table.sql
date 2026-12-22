@@ -7,7 +7,13 @@
 --       同样的维度永远同一个 id，重复分派自然幂等。
 --       维度：normalize/info/quality = (datalistId, jobType)
 --             convert = (datalistId, "convert", lerobot|hdf5)
+--             merge   = (排序后第一个 datalistId, "merge", 排序后全部 datalistId 拼接)
 --       标注更新后要重跑时，在维度里加版本号即可，旧任务自然保留成不同行。
+--
+-- 一条 merge 对应多个输入数据集，而本表一行只挂一个 mdDatalistId，约定：
+--       mdDatalistId       取第一个源数据集（按数据查任务能看到这条合并）
+--       jobParams.sources  [{"datalistId","bucket","objectKey"}]，完整输入列表
+--       jobParams.bucket   产物上传的桶（取第一个源的桶）
 
 CREATE TABLE IF NOT EXISTS `t_shujujob` (
   `autoId`       BIGINT      NOT NULL AUTO_INCREMENT,

@@ -214,7 +214,23 @@ def register_static(app):
         abort(404)
 
     if FRONTEND_DIR.exists():
-        @app.get("/")
-        @app.get("/<path:filename>")
+        # 兜底把构建产物挂在 / 下，但只能兜「前端页面的路径」：
+        #   /             -> index.html
+        #   /assets/*     -> 静态资源
+        #   /xxxx         -> 回 index.html（SPA 的 history 路由）
+        # Flask 已注册的路由优先匹配，不会走到这里（如 /other/exports、/task/convert）。
+        # 只有真正没注册的路径才回首页；所以前端拼错接口地址时，拿到的仍是首页 HTML，
+        # 排查时请看「返回的 Content-Type 不是 application/json」。
+        # 带扩展名的路径直接按静态文件找，找不到就 404，别把 xxx.js 回成首页。
         def pcanno_frontend(filename=""):
-            return _serve_from(FRONTEND_DIR, filename, html=True)
+            name = (filename or "").lstrip("/")
+            ext = os.path.splitext(name)[1].lower()
+            if ext and ext != ".html":
+                if (FRONTEND_DIR / name).is_file():
+                    return send_from_directory(FRONTEND_DIR, name, conditional=True)
+                abort(404, description=f"static file not found: {name}")
+            return _serve_from(FRONTEND_DIR, name, html=True)
+
+        # 路由注册放在这里，函数本身定义在外层，避免闭包每次重新定义
+        app.add_url_rule("/", "pcanno_frontend_root", pcanno_frontend)
+        app.add_url_rule("/<path:filename>", "pcanno_frontend", pcanno_frontend)

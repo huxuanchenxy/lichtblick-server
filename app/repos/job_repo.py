@@ -14,7 +14,7 @@ from typing import Iterable, Optional
 
 from sqlalchemy import text
 
-from app.constants import JobStatus, JobType
+from app.constants import JobStatus, JobType, TaskType
 from app.extensions import db
 from app.models import DataJob
 
@@ -45,6 +45,17 @@ def _as_dict(row) -> dict:
         except Exception:
             data["jobParams"] = {}
     return data
+
+
+def _fmt_time(value) -> Optional[str]:
+    """datetime -> "YYYY-MM-DD HH:MM:SS"；字符串/None 原样返回。
+
+    Flask 默认把 datetime 序列化成 RFC 822（"Mon, 21 Dec 2026 15:19:37 GMT"），
+    前端按 ISO 字符串解析只会读出前半截，必须在这里定型。
+    """
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    return value
 
 
 class JobRepo:
@@ -102,7 +113,15 @@ class JobRepo:
         )
         db.session.add(job)
         if commit:
-            db.session.commit()
+            try:
+                db.session.commit()
+            except Exception:
+                # 并发下两个线程可能同时算出同一个 jobId 并都走到插入：
+                # 后到的会撞 uk_jobId。回滚后确认对方已插入，就当幂等处理。
+                db.session.rollback()
+                if self.get(job_id):
+                    return job_id
+                raise
         return job.jobId
 
     def enqueue_chain(
@@ -262,7 +281,9 @@ class JobRepo:
             if result and "mcapObjectKey" in result:
                 next_params["mcapObjectKey"] = result["mcapObjectKey"]
             elif result and "objectKey" in result:
-                next_params.setdefault("objectKey", result["objectKey"])
+                # convert / merge 的产物就是下游要读的文件；convert 没有下游，
+                # 这里的 objectKey 不会被当成源文件位置覆盖
+                next_params["sourceObjectKey"] = result["objectKey"]
             db.session.execute(text("""
                 UPDATE `t_shujujob` SET jobParams = :jobParams WHERE jobId = :jobId
             """), {
@@ -346,7 +367,7 @@ class JobRepo:
     def list_by_datalist(self, datalist_id: str) -> list[dict]:
         """某个数据的全部任务（前端列表/详情用）。
 
-        成功的 convert 额外带一个现签的下载链接：产物 URL 是任务成功时签发、
+        成功的 convert / merge 额外带一个现签的下载链接：产物 URL 是任务成功时签发、
         7 天过期，写死在 jobParams 里迟早失效，所以每次查询都按 objectKey 重签。
         重签失败（MinIO 不可达等）不影响任务列表本身，链接留空。
         """
@@ -368,6 +389,11 @@ class JobRepo:
             # convert 的 lerobot / hdf5 通过 jobKind 区分，前端据此展示「第几种导出」
             item["jobKind"] = params.get("jobKind") or ""
             item["taskType"] = params.get("taskType")
+            # convert / merge 的产物桶（前端建合并任务时要带 bucket）
+            item["bucket"] = params.get("bucket")
+            if item.get("jobType") == JobType.MERGE:
+                # 合并输入列表太长，给前端一个精简清单
+                item["sourceIds"] = [s.get("datalistId") for s in params.get("sources") or []]
             artifact = self._artifact(item, params)
             if artifact:
                 item["artifact"] = artifact
@@ -378,7 +404,7 @@ class JobRepo:
         """已完成任务的可下载产物：{"objectKey","url"}；没有产物返回 None。"""
         if int(job.get("status") or 0) != int(JobStatus.SUCCESS):
             return None
-        if job.get("jobType") != JobType.CONVERT:
+        if job.get("jobType") not in (JobType.CONVERT, JobType.MERGE):
             return None
         object_key = params.get("artifactObjectKey")
         bucket = params.get("bucket")
@@ -390,6 +416,189 @@ class JobRepo:
             return {"objectKey": object_key, "url": _presigned_url(bucket, object_key)}
         except Exception:
             return {"objectKey": object_key, "url": None}
+
+    # ------------------------------------------------------------ 批次（同一请求发起的一组 convert）
+    def list_batch(self, batch_id: str, job_type: str = JobType.CONVERT) -> list[dict]:
+        """同一批创建的全部任务（convert 多个文件时带 jobParams.batchId）。"""
+        rows = db.session.execute(text("""
+            SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage, createdOn
+            FROM `t_shujujob`
+            WHERE jobType = :jobType AND isDeleted = 0
+              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.batchId')) = :batchId
+            ORDER BY createdOn
+        """), {"jobType": job_type, "batchId": batch_id}).mappings().fetchall()
+        return [_as_dict(r) for r in rows]
+
+    def count_batch_by_status(self, batch_id: str, status, job_type: str = JobType.CONVERT) -> int:
+        row = db.session.execute(text("""
+            SELECT COUNT(1) FROM `t_shujujob`
+            WHERE jobType = :jobType AND isDeleted = 0 AND status = :status
+              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.batchId')) = :batchId
+        """), {"jobType": job_type, "batchId": batch_id,
+                "status": int(status)}).first()
+        return int(row[0]) if row else 0
+
+    # ------------------------------------------------------------ 重新导出
+    def reset_for_reexport(self, datalist_id: str, job_type: str = JobType.CONVERT,
+                           task_type: int = None, commit: bool = True) -> Optional[str]:
+        """把该数据已结束的同类型任务改回待处理，返回 jobId；没有则返回 None。
+
+        导出页的「重新导出」：已有产物但用户想要新的一份（源文件可能更新了）。
+        之所以不新建一行而是复用原 jobId：convert 的 jobId 就是内容维度的 md5，
+        同一数据同一种导出永远是同一个 id，新建会撞 uk_jobId，也违背幂等约定。
+        未结束（待处理/处理中）的任务不动，返回 None 让调用方提示「正在导出」。
+        """
+        for item in self.list_exports([datalist_id]):
+            if item["jobType"] != job_type:
+                continue
+            if task_type is not None and int(item.get("taskType") or 0) != int(task_type):
+                continue
+            if int(item.get("status") or 0) not in (int(JobStatus.SUCCESS), int(JobStatus.FAILED)):
+                return None
+            db.session.execute(text("""
+                UPDATE `t_shujujob`
+                SET status = :pending, retryCount = 0, leaseUntil = NULL,
+                    errorMessage = NULL, modifiedOn = NOW()
+                WHERE jobId = :jobId
+            """), {"pending": int(JobStatus.PENDING), "jobId": item["jobId"]})
+            if commit:
+                db.session.commit()
+            return item["jobId"]
+        return None
+
+    # ------------------------------------------------------------ 导出记录（convert / merge 的产物）
+    def list_exports(self, datalist_ids: list[str]) -> list[dict]:
+        """查询与这组数据「相关」的导出记录，按创建时间倒序。
+
+        相关 = 命中下面任一条：
+          - convert 任务的 mdDatalistId 在这些 id 里
+          - merge 任务的 jobParams.sources 里引用了其中任一 id
+        同一批 convert 自动产生的 merge（jobParams.batchId）也会因此出现，
+        这样用户勾选了 a、b 后，既能看 a 单独导出的记录，也能看 a+b 合并的记录。
+        """
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return []
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        # 用 JSON_CONTAINS 判断 sources 数组里有没有 datalistId 等于给定值
+        contains = " OR ".join(
+            "JSON_CONTAINS(COALESCE(jobParams, '[]'), JSON_OBJECT('datalistId', :d%d))" % n
+            for n in range(len(ids))
+        )
+        params = {"d%d" % n: v for n, v in enumerate(ids)}
+        rows = db.session.execute(text(f"""
+            SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage,
+                   createdOn, modifiedOn
+            FROM `t_shujujob`
+            WHERE jobType IN (:convert, :merge)
+              AND isDeleted = 0
+              AND (mdDatalistId IN ({in_ids}) OR ({contains}))
+            ORDER BY createdOn DESC
+            LIMIT 200
+        """), {**params, "convert": JobType.CONVERT, "merge": JobType.MERGE}
+        ).mappings().fetchall()
+
+        result = []
+        for r in rows:
+            item = _as_dict(r)
+            params_ = item.pop("jobParams", None) or {}
+            item["jobKind"] = params_.get("jobKind") or ""
+            item["taskType"] = params_.get("taskType")
+            item["sourceIds"] = [s.get("datalistId")
+                                 for s in params_.get("sources") or []] \
+                if item["jobType"] == JobType.MERGE else [item["mdDatalistId"]]
+            # 各源的上传名称：记录里只存了 id，显示还得看 t_datalist
+            names = self._names(item["sourceIds"])
+            item["sourceNames"] = [names.get(i) or i for i in item["sourceIds"]]
+            item["artifact"] = self._artifact(item, params_)
+            # 每个源「现在」的产物版本：
+            #   - merge：和记录里当时的产物（jobParams.sourceObjectKeys）一比，
+            #     值不同 = 数据后来重新导出过，这条合并结果已过期
+            #   - convert：记录本身的产物就是它，自比永远不冲突
+            used_all = params_.get("sourceObjectKeys") or {}
+            now = self._source_versions(
+                item["sourceIds"],
+                item.get("taskType") or (TaskType.LEROBOT if item["jobType"] == JobType.MERGE
+                                         else None))
+            versions = {}
+            for i in item["sourceIds"]:
+                used = used_all.get(i) or (item["artifact"] or {}).get("objectKey")
+                current = now.get(i)
+                versions[i] = {"used": used, "current": current,
+                               "stale": bool(used and current and used != current)}
+            item["sourceVersions"] = versions
+            item["artifact"] = self._artifact(item, params_)
+            # 时间统一成 "YYYY-MM-DD HH:MM:SS"：datetime 直接丢给 Flask 会序列化成
+            # RFC 822（"Mon, 21 Dec 2026 15:19:37 GMT"），前端按 ISO 解析会错位
+            item["createdOn"] = _fmt_time(item.get("createdOn"))
+            item["modifiedOn"] = _fmt_time(item.get("modifiedOn"))
+            result.append(item)
+        return result
+
+    def _source_versions(self, datalist_ids: list[str],
+                         task_type: int = None) -> dict[str, Optional[str]]:
+        """datalistId -> 它最新那次成功 convert 的产物 objectKey。
+
+        task_type 不传时只看 LeRobot（合并只合并 LeRobot 产物）。
+
+        返回 {"id": "xxx-lerobot-时间戳.tar.gz"} 或 {"id": None}（还没成功转换过）。
+        合并记录里存的是「合并当时用的产物」，和这里一比就知道是不是旧产物：
+        值不同 = 数据后来又重新导出过，这条合并结果已经过期。
+        """
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return {}
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        kind = TaskType.LEROBOT if task_type is None else int(task_type)
+        rows = db.session.execute(text(f"""
+            SELECT mdDatalistId,
+                   JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.artifactObjectKey')) AS artifact
+            FROM `t_shujujob`
+            WHERE jobType = :convert AND isDeleted = 0 AND status = :success
+              AND mdDatalistId IN ({in_ids})
+              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.taskType')) = :taskType
+            ORDER BY modifiedOn
+        """), {**{"d%d" % n: v for n, v in enumerate(ids)},
+               "convert": JobType.CONVERT,
+               "success": int(JobStatus.SUCCESS),
+               "taskType": str(kind)}).mappings().fetchall()
+        # 同一数据同种导出只有一个 jobId（重新导出复用），取最后即最新
+        latest = {i: None for i in ids}
+        for r in rows:
+            if r["artifact"]:
+                latest[r["mdDatalistId"]] = r["artifact"]
+        return latest
+
+    def _names(self, datalist_ids: list[str]) -> dict:
+        """datalistId -> 上传名称（c_wenjianmingcheng）。查不到的不出现在结果里。"""
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return {}
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        rows = db.session.execute(text(f"""
+            SELECT datalistId, c_wenjianmingcheng FROM `lowcode_copy`.`t_datalist`
+            WHERE datalistId IN ({in_ids})
+        """), {"d%d" % n: v for n, v in enumerate(ids)}).mappings().fetchall()
+        return {r["datalistId"]: r["c_wenjianmingcheng"] for r in rows if r["c_wenjianmingcheng"]}
+
+    def current_export(self, datalist_id: str, task_type: int) -> Optional[dict]:
+        """某个数据当前最新的那次导出（同类型的 convert）。
+
+        导出页要回答两个问题：
+          1. 这次勾选的数据是不是已经有导出过（按钮显示「重新导出」）
+          2. 点导出时能不能直接给现成链接（省一次转换）
+        只看同 taskType 的 convert（lerobot / hdf5 分开，互不影响）；
+        仍在处理中或失败的也返回，由前端按 status 展示进度或错误。
+        """
+        exports = self.list_exports([datalist_id])
+        for item in exports:
+            # 只要单条数据的 convert：merge 记录也带 taskType，但它合并的是别人，
+            # 不能因为勾选里有过这组数据就把按钮判成「已导出」。
+            if item["jobType"] != JobType.CONVERT:
+                continue
+            if int(item.get("taskType") or 0) == int(task_type):
+                return item
+        return None
 
     def count_running(self, job_type: str) -> int:
         row = db.session.execute(text("""

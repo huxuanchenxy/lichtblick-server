@@ -15,6 +15,7 @@
   normalize_job.py  .bag -> .mcap           NormalizeJob
   quality_job.py    mcap 质检               QualityJob
   convert_job.py    mcap -> LeRobot/HDF5    ConvertJob
+  merge_job.py      多个 LeRobot -> 一个    MergeJob
 
 本文件只负责注册，新加 Job：建文件、实现 Job 子类，然后在这里注册（顺序即启动顺序）。
 """
@@ -23,12 +24,14 @@ from app.services.jobs.normalize_job import NormalizeJob
 from app.services.jobs.info_job import InfoJob
 from app.services.jobs.quality_job import QualityJob
 from app.services.jobs.convert_job import ConvertJob
+from app.services.jobs.merge_job import MergeJob
 
 
 JobRegistry.register(NormalizeJob())
 JobRegistry.register(InfoJob())
 JobRegistry.register(QualityJob())
 JobRegistry.register(ConvertJob())
+JobRegistry.register(MergeJob())
 
 __all__ = ["Job", "JobRegistry", "SoftError", "FatalError",
-           "NormalizeJob", "InfoJob", "QualityJob", "ConvertJob"]
+           "NormalizeJob", "InfoJob", "QualityJob", "ConvertJob", "MergeJob"]

@@ -9,15 +9,23 @@
 info 放在 quality 前面：质检会整文件解码，耗时明显大于读元信息，
 先把轻量的信息拿给前端展示。
 
-只看「文件原样」，不看目标格式（TaskType）；convert 等后续任务以后需要时再加。
+上传链路只看「文件原样」，不看目标格式（TaskType）。
+前端触发类任务走独立方法，不参与上传分派：
+  dispatch_convert  单个数据 mcap -> LeRobot/HDF5
+  dispatch_convert_batch  多个数据各建一条 convert（同一 batchId）
+  maybe_dispatch_merge    同批 convert 全成功后自动建 merge
+  dispatch_merge    多个已转换数据集 -> 一个数据集
 dispatch 只写 t_shujujob，不下载/不处理；是否 commit 由调用方决定
 （insertdatalist 与 t_datalist 插入共用同一个事务）。
 """
 import logging
+import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Optional
 
 from app.constants import JobType
-from app.repos.job_repo import JobRepo
+from app.repos.job_repo import JobRepo, make_job_id
 from app.services.file_type import FileType, detect
 
 logger = logging.getLogger(__name__)
@@ -84,11 +92,14 @@ class Dispatcher:
         return chain
 
     def dispatch_convert(self, datalist_id: str, base_params: dict,
-                         task_type: int, commit: bool = True) -> dict:
+                         task_type: int, commit: bool = True,
+                         batch_id: str = None) -> dict:
         """前端点按钮导出：不需要画像和文件类型，直接建一条 convert 任务。
 
         task_type: TaskType.LEROBOT(2) / HDF5(3)，存进 jobParams.taskType，
                    lerobot / hdf5 两种导出互不覆盖（jobId 里带 jobKind）。
+        batch_id:  同一次请求里多个 convert 的批次号；同批 convert 全成功后
+                   由 maybe_dispatch_merge 自动建 merge。单个数据不传。
         """
         from app.constants import TaskType
 
@@ -108,6 +119,8 @@ class Dispatcher:
             "userid": base_params.get("userid"),
             "taskType": int(task_type),
         }
+        if batch_id:
+            base["batchId"] = batch_id
         chain = self.repo.enqueue_chain(
             md_datalist_id=datalist_id,
             steps=[{"jobType": JobType.CONVERT, "jobKind": kind, "params": {}, "maxRetry": 3}],
@@ -115,5 +128,142 @@ class Dispatcher:
             created_by=base.get("userid"),
             commit=commit,
         )
-        logger.info(f"文件 {datalist_id} 分派 convert/{kind}")
+        logger.info(f"文件 {datalist_id} 分派 convert/{kind}"
+                    + (f"（批次 {batch_id}）" if batch_id else ""))
         return chain[0]
+
+    def dispatch_convert_batch(self, items: list[dict], task_type: int,
+                               commit: bool = True) -> dict:
+        """一次请求传多个数据：每个建一条 convert，共用同一个 batchId。
+
+        items: [{"datalistId","bucket","objectKey","filename","deviceId","userid"}]
+        返回 {"batchId", "jobs": [convert 任务...]}。
+        merge 不在这里建：要等同批 convert 全部成功（见 maybe_dispatch_merge）。
+        """
+        items = [i for i in (items or []) if i and i.get("datalistId")]
+        if not items:
+            raise ValueError("datalistId 不能为空")
+
+        batch_id = f"B{datetime.now().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        jobs = []
+        for item in items:
+            job = self.dispatch_convert(
+                datalist_id=item["datalistId"],
+                base_params=item,
+                task_type=task_type,
+                commit=False,
+                batch_id=batch_id,
+            )
+            jobs.append(job)
+        if commit:
+            from app.extensions import db
+
+            db.session.commit()
+        logger.info(f"批次 {batch_id} 分派 {len(jobs)} 个 convert/{task_type}")
+        return {"batchId": batch_id, "jobs": jobs}
+
+    def maybe_dispatch_merge(self, batch_id: str, commit: bool = True) -> Optional[dict]:
+        """同批 convert 全部成功后自动建 merge；否则返回 None。
+
+        由调度器在每条 convert 成功后调用一次（幂等，重复调用不会重复建）。
+          - 批内还有待处理/处理中 -> 不建，等最后一个成功
+          - 批内有失败 -> 不建，避免拿残缺的一组合并
+          - 批内不足两个成功产物 -> 不建（单个数据的批次不需要合并）
+        只合并 jobKind=lerobot 的产物（HDF5 不是 LeRobot 目录结构，不能合并）。
+        """
+        from app.constants import JobStatus
+
+        if not batch_id:
+            return None
+        batch = self.repo.list_batch(batch_id, JobType.CONVERT)
+        lerobot = [j for j in batch
+                   if (j.get("jobParams") or {}).get("jobKind") == "lerobot"]
+        if len(lerobot) < 2:
+            return None
+        for job in lerobot:
+            if int(job.get("status") or 0) != int(JobStatus.SUCCESS):
+                return None
+
+        sources = []
+        for job in lerobot:
+            params = job.get("jobParams") or {}
+            object_key = params.get("artifactObjectKey")
+            if not object_key:
+                logger.warning(f"批次 {batch_id} 的 convert 没有产物：{job['jobId']}")
+                return None
+            sources.append({
+                "datalistId": job["mdDatalistId"],
+                "filename": params.get("filename"),
+                "bucket": params.get("bucket"),
+                "objectKey": object_key,
+                "userid": params.get("userid"),
+            })
+        result = self.dispatch_merge(sources=sources, commit=commit, batch_id=batch_id)
+        logger.info(f"批次 {batch_id} 的 convert 全部成功，自动建 merge：{result['jobId']}")
+        return result
+
+    def dispatch_merge(self, sources: list[dict], commit: bool = True,
+                       batch_id: str = None) -> dict:
+        """前端点按钮合并：把多个已转换好的 LeRobot 数据集合成一个。
+
+        sources: [{"datalistId","bucket","objectKey"}]，objectKey 是各数据集
+                 convert 任务上传的 tar.gz 产物。
+        batch_id: 自动合并（同批 convert 全成功）时传入，写进 jobParams.batchId，
+                  这样按批次能同时查到这组 convert 和由此产生的 merge。
+                  手动合并不传，按数据（mdDatalistId）查即可。
+        一行任务只能挂一个 mdDatalistId，所以 mdDatalistId 取第一个源，
+        完整列表放 jobParams.sources；去重维度用排序后的 datalistId 拼接，
+        同一组数据重复点幂等，换一组数据得到新任务。
+        """
+        from app.constants import TaskType
+
+        sources = [s for s in (sources or []) if s and s.get("datalistId")
+                   and s.get("bucket") and s.get("objectKey")]
+        if len(sources) < 2:
+            raise ValueError("合并至少需要两个已转换好的数据集")
+
+        # 去重维度 = 排序后的 (datalistId, 产物 objectKey) 全串。
+        # 只带 datalistId 的话，数据重新导出后产物变了、维度却没变，
+        # 会撞回旧 jobId，永远拿不到新产物的合并结果。
+        # 产物名里带时间戳（xxx-lerobot-20261221_151923.tar.gz），所以新导出自然得到新 jobId。
+        key_items = sorted((str(s["datalistId"]), str(s["objectKey"])) for s in sources)
+        ids = [i for i, _ in key_items]
+        job_id = make_job_id(ids[0], JobType.MERGE,
+                             ",".join(f"{i}@{k}" for i, k in key_items))
+        if self.repo.get(job_id):
+            logger.info(f"merge 任务已存在，复用：{job_id}")
+            return {"jobId": job_id, "jobType": JobType.MERGE,
+                    "jobKind": "merged", "dependsOn": None, "created": False}
+
+        # filename 只用于日志/错误信息里标识是哪个数据，不参与去重
+        params = {
+            "bucket": sources[0]["bucket"],
+            "objectKey": sources[0]["objectKey"],
+            "jobKind": "merged",
+            "sources": [
+                {"datalistId": str(s["datalistId"]),
+                 "filename": s.get("filename"),
+                 "bucket": s["bucket"],
+                 "objectKey": s["objectKey"]}
+                for s in sources
+            ],
+        }
+        if batch_id:
+            params["batchId"] = batch_id
+        # 合并只吃 LeRobot 产物，taskType 固定 2。带上它导出页才能用
+        # 「每个源最新 LeRobot 产物」和记录里的产物比对，判断合并是否过期
+        params["taskType"] = int(TaskType.LEROBOT)
+        self.repo.enqueue(
+            md_datalist_id=str(sources[0]["datalistId"]),
+            job_type=JobType.MERGE,
+            job_params=params,
+            max_retry=3,
+            created_by=sources[0].get("userid"),
+            job_kind="merged",
+            dedupe_key=(ids[0], JobType.MERGE,
+                        ",".join(f"{i}@{k}" for i, k in key_items)),
+            commit=commit,
+        )
+        logger.info(f"分派 merge：{len(sources)} 个数据集 -> {ids[0]}")
+        return {"jobId": job_id, "jobType": JobType.MERGE,
+                "jobKind": "merged", "dependsOn": None, "created": True}
