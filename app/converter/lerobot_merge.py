@@ -171,6 +171,9 @@ class LeRobotMergerV21:
         """
         验证所有数据集的 features 是否一致
         如果不一致，打印详细差异并抛出异常，拒绝合并
+
+        日志/异常里的数据集名用 path.name，MergeJob 会把解压目录命名成
+        datalistId，所以这里看到的「数据集 X」就是具体的那个数据。
         """
         if len(dataset_infos) <= 1:
             self.log.info("   ✅ 只有一个数据集，无需验证")
@@ -207,9 +210,13 @@ class LeRobotMergerV21:
                 missing = base_names - f['feature_names']
                 extra = f['feature_names'] - base_names
                 if missing:
-                    error_messages.append(f"   ❌ {f['name']} 缺少特征: {sorted(missing)}")
+                    error_messages.append(
+                        f"数据集 {f['name']} 缺少特征: {sorted(missing)}"
+                    )
                 if extra:
-                    error_messages.append(f"   ❌ {f['name']} 多出特征: {sorted(extra)}")
+                    error_messages.append(
+                        f"数据集 {f['name']} 多出特征（基准 {base['name']} 没有）: {sorted(extra)}"
+                    )
                 continue  # 名称都不一致，没必要继续检查 dtype 和 shape
             
             # 检查 2: 每个特征的 dtype 和 shape 是否一致
@@ -223,8 +230,8 @@ class LeRobotMergerV21:
                 if base_dtype != curr_dtype:
                     has_error = True
                     error_messages.append(
-                        f"   ❌ {f['name']} 特征 '{key}' dtype 不一致: "
-                        f"基准={base_dtype}, 实际={curr_dtype}"
+                        f"数据集 {f['name']} 特征 '{key}' dtype 不一致: "
+                        f"基准 {base['name']}={base_dtype}, 本数据={curr_dtype}"
                     )
                 
                 # 检查 shape
@@ -233,8 +240,8 @@ class LeRobotMergerV21:
                 if base_shape != curr_shape:
                     has_error = True
                     error_messages.append(
-                        f"   ❌ {f['name']} 特征 '{key}' shape 不一致: "
-                        f"基准={base_shape}, 实际={curr_shape}"
+                        f"数据集 {f['name']} 特征 '{key}' shape 不一致: "
+                        f"基准 {base['name']}={base_shape}, 本数据={curr_shape}"
                     )
         
         # 如果有错误，打印汇总并拒绝合并
@@ -242,12 +249,17 @@ class LeRobotMergerV21:
             self.log.info("\n" + "=" * 70)
             self.log.info("❌ 合并被拒绝: features 不一致！")
             self.log.info("=" * 70)
-            self.log.info("\n".join(error_messages))
+            for msg in error_messages:
+                self.log.info(f"   ❌ {msg}")
             self.log.info("=" * 70)
+            # 异常里放全部问题，而不是只取第一条；每条都带数据集名，
+            # 前端和 t_shujujob.errorMessage 都能直接看到是哪个数据不对。
+            detail = "\n".join(f"- {msg}" for msg in error_messages)
+            names = "、".join(f['name'] for f in all_features)
             raise ValueError(
-                f"features 不一致，拒绝合并！\n"
-                f"基准数据集: {base['name']}\n"
-                f"问题详情: {error_messages[0] if error_messages else '请检查上方日志'}"
+                f"features 不一致，拒绝合并（输入：{names}）\n"
+                f"基准数据集: {base['name']}（特征 {len(base_names)} 个）\n"
+                f"问题：\n{detail}"
             )
         
         self.log.info(f"\n   ✅ 所有数据集的 features 完全一致！")

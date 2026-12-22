@@ -35,6 +35,7 @@ from app.repos.other_repo import OtherRepo
 from app.constants import JobType
 from app.services.jobs import JobRegistry
 from app.services.jobs.base import FatalError, Job, SoftError, worker_id
+from app.utils.dataset_label import dataset_desc
 from app.utils.memory_log import MemoryLog
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,19 @@ def _run_one(job_impl: Job, row: dict) -> None:
     log = MemoryLog()
     job_id = row["jobId"]
     datalist_id = row["mdDatalistId"]
-    log.info(f"开始任务 {row['jobType']}：{job_id}（文件 {datalist_id}）")
+    # 日志里带文件名，只看 uuid 分不清是哪条数据。
+    # merge 的 jobParams 里有 sources，主数据用第一个源，并标明共几个。
+    params = row.get("jobParams") or {}
+    if row.get("jobType") == JobType.MERGE and params.get("sources"):
+        sources = params["sources"]
+        dataset = "、".join(dataset_desc(s) for s in sources)
+        dataset = f"{len(sources)} 个数据合并：{dataset}"
+    else:
+        dataset = dataset_desc({"objectKey": params.get("mcapObjectKey")
+                                or params.get("objectKey"),
+                                "filename": params.get("filename"),
+                                "datalistId": datalist_id})
+    log.info(f"开始任务 {row['jobType']}：{job_id}（数据 {dataset}）")
 
     # 长任务（convert 可能几小时）执行期间定期续租，避免被别的实例当掉线回收
     stop_beat = threading.Event()
@@ -122,17 +135,17 @@ def _run_one(job_impl: Job, row: dict) -> None:
         result = job_impl.run(row, log)
         job_impl.after(row, log)
     except SoftError as e:
-        log.info(f"任务可重试失败：{e}")
+        log.info(f"任务可重试失败（{row['jobType']}，数据 {dataset}）：{e}")
         repo_job.fail(job_id, str(e), retryable=True)
         failed = True
     except FatalError as e:
-        log.info(f"任务不可重试失败：{e}")
+        log.info(f"任务不可重试失败（{row['jobType']}，数据 {dataset}）：{e}")
         repo_job.fail(job_id, str(e), retryable=False)
         failed = True
     except Exception as e:  # 未预期异常按可重试处理，交给 maxRetry 兜底
         logger.exception(f"任务异常 {job_id}")
-        log.info(f"任务异常：{e}")
-        repo_job.fail(job_id, str(e), retryable=True)
+        log.info(f"任务异常（{row['jobType']}，数据 {dataset}，{type(e).__name__}）：{e}")
+        repo_job.fail(job_id, f"{type(e).__name__}: {e}", retryable=True)
         failed = True
     else:
         next_id = repo_job.succeed(job_id, result if isinstance(result, dict) else None)

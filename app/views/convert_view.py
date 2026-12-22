@@ -5,7 +5,8 @@ import os, datetime
 from flask import request, stream_with_context, Response
 from flask import Blueprint
 from flask import current_app
-from app.constants import TaskType
+from app.constants import TaskType, JobStatus, JobType
+from app.repos.job_repo import JobRepo
 from app.schedule.job_scheduler import tick_async
 import zipfile
 import tempfile
@@ -76,20 +77,41 @@ def _source_of(datalist_id) -> dict:
 
     合并吃的是 convert 产出的 tar.gz，所以只认 status=3 且 jobKind=lerobot
     的 convert 任务；找不到就提示用户先转换。
+    同一条数据可能导出过多版（重新导出会复用同一 jobId、改成功的产物），
+    这里取**最新一次成功**的产物；返回里带 convertJobId + convertedOn，
+    供导出页判断「这条合并用的是不是新产物」（旧产物合并出来的结果可能过期）。
     """
     from app.constants import JobStatus, JobType
     from app.repos import DataListRepo, JobRepo
 
-    jobs = JobRepo().list_by_datalist(datalist_id)
-    for job in jobs:
+    best = None
+    latest_on = None
+    for job in JobRepo().list_by_datalist(datalist_id):
         if (job.get("jobType") == JobType.CONVERT
                 and job.get("jobKind") == "lerobot"
                 and int(job.get("status") or 0) == int(JobStatus.SUCCESS)
                 and job.get("artifact")):
-            return {"datalistId": datalist_id,
-                    "bucket": job.get("bucket"),
-                    "objectKey": job["artifact"]["objectKey"]}
-    raise ValueError(f"数据 {datalist_id} 还没有可用的 LeRobot 转换结果，请先转换")
+            # 重新导出复用原 jobId、只改 modifiedOn，所以「最新」按完成时间比，
+            # 不能靠遍历顺序（list_by_datalist 按 createdOn 排）。
+            done_on = str(job.get("modifiedOn") or "")
+            if best is None or done_on >= str(latest_on or ""):
+                best, latest_on = job, done_on
+    if not best:
+        raise ValueError(f"数据 {datalist_id} 还没有可用的 LeRobot 转换结果，请先转换")
+
+    filename = (best.get("jobParams") or {}).get("filename")
+    if not filename:
+        # 老任务可能没存 filename，查一下 t_datalist 兜底（失败不影响合并）
+        try:
+            filename = DataListRepo().get_by_id(datalist_id).get("c_wenjianmingcheng")
+        except Exception:
+            filename = None
+    return {"datalistId": datalist_id,
+            "filename": filename,
+            "bucket": best.get("bucket"),
+            "objectKey": best["artifact"]["objectKey"],
+            "convertJobId": best.get("jobId"),
+            "convertedOn": best.get("modifiedOn")}
 
 
 @bp.route('/merge', methods=['POST'])
@@ -98,7 +120,8 @@ def dispatch_merge_task():
 
     body: {"datalistIds": ["0001003-xxx", "0001003-yyy"]}  至少两个
     返回 data = {"jobId","jobType","jobKind","created"}，进度用 GET /other/jobs 查。
-    同一组数据重复点幂等（created=false）。
+    去重维度含各源产物 objectKey：同一组、同一版产物重复点幂等（created=false）；
+    某个源重新导出过（产物变了）再点会得到新记录，旧合并记录仍保留。
     """
     data = None
     code = 1
@@ -155,13 +178,19 @@ def dispatch_convert_task():
     body: {"datalistId": "0001003-xxx", "taskType": 2}                   单个
           {"datalistIds": ["0001003-xxx", "0001003-yyy"], "taskType": 2} 多个
           taskType: 2=LeRobot，3=HDF5；不传默认 2。
+          reexport: true  已导出过的数据重新导出（见下）
 
     传多个时这些 convert 打同一个 batchId，全部成功后由调度器自动建 merge。
     返回 data：
-      单个 -> {"jobId","jobType","jobKind","dependsOn"}
+      单个 -> {"jobId","jobType","jobKind","dependsOn","reexported": bool}
       多个 -> {"batchId", "jobs": [...], "merge": "全部成功后会在这组里自动触发"}
+      exported=true -> 该数据已有成功的导出，不建新任务：
+                     {"exported": true, "jobId","jobType","taskType","artifact":{...}}
     同一个数据的同种导出幂等，重复提交复用原任务。
-    进度用 GET /other/jobs 查。
+    导出页的复用/重新导出：
+      - 已有成功产物时默认不重复转换，直接返回 exported=true + 现签链接；
+      - reexport=true 则把原任务改回待处理重跑（jobId 不变，仍幂等）。
+    进度用 GET /other/jobs 或 GET /other/exports 查。
     """
     data = None
     code = 1
@@ -179,6 +208,32 @@ def dispatch_convert_task():
         if not ids:
             raise ValueError("datalistId 不能为空")
         task_type = int(payload.get("taskType") or TaskType.LEROBOT)
+
+        repo_job = JobRepo()
+        reexport = bool(payload.get("reexport"))
+        if len(ids) == 1:
+            done = repo_job.current_export(ids[0], task_type)
+            display = "、".join(done.get("sourceNames") or []) if done else ids[0]
+            if done and int(done.get("status") or 0) == int(JobStatus.SUCCESS) and not reexport:
+                data = {
+                    "exported": True,
+                    "jobId": done["jobId"],
+                    "jobType": done["jobType"],
+                    "jobKind": done.get("jobKind"),
+                    "taskType": done.get("taskType") or task_type,
+                    "artifact": done.get("artifact"),
+                }
+                logging.info(f"数据 {display} 已有成功的导出，直接复用：{done['jobId']}")
+                return {"code": 0, "data": data, "message": ""}
+            job_id = repo_job.reset_for_reexport(ids[0], JobType.CONVERT, task_type)
+            if reexport and job_id:
+                data = {"jobId": job_id, "jobType": JobType.CONVERT,
+                        "jobKind": {int(TaskType.LEROBOT): "lerobot",
+                                    int(TaskType.HDF5): "hdf5"}[task_type],
+                        "dependsOn": None, "reexported": True}
+                logging.info(f"数据 {display} 重新导出，任务改回待处理：{job_id}")
+                tick_async(current_app._get_current_object())
+                return {"code": 0, "data": data, "message": ""}
 
         from app.services.dispatcher import Dispatcher
 

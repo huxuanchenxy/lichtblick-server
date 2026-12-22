@@ -34,6 +34,7 @@ from app.converter.time_aligner import TimeAligner
 from app.repos import AnnonationRepoNew, OtherRepo
 from app.services.jobs.base import FatalError, Job, SoftError
 from app.services.jobs.normalize_job import _download, _upload_tarball, to_mcap
+from app.utils.dataset_label import dataset_desc
 
 repoAnno = AnnonationRepoNew()
 repoOther = OtherRepo()
@@ -165,12 +166,18 @@ def decode_image(msg):
 
 # ================================================================ 转换主体
 class McapDataProcess:
-    def __init__(self, mcap_path, robot_config: Dict[str, Any], marks, log):
+    def __init__(self, mcap_path, robot_config: Dict[str, Any], marks, log, label: str = ""):
         self.mcap_path = mcap_path
         self.config = robot_config
         self.marks = marks
         self.log = log
+        # 日志前缀：并发跑多个 convert 时，t_rizhi 里靠它区分是哪条数据
+        self.label = label
         self.topic_feature: Dict[str, dict] = {}
+        # 被跳过的 topic 及原因，结束时打印汇总；失败时用于讲清楚为什么没有数据
+        self.skipped_topics: Dict[str, str] = {}
+        # 图像解码失败计数：topic -> 次数（避免逐帧刷日志）
+        self.image_failures: Dict[str, int] = {}
 
     def get_topic_type_feature(self, topic_name, msg):
         """判断 topic 类型（state / action / image），并生成该话题的 feature 描述。"""
@@ -195,31 +202,39 @@ class McapDataProcess:
 
         features = {}
         if topic_type == TopicType.UNKONWN:
-            self.log.info(f"不导出主题{topic_name}")
+            self.skipped_topics[topic_name] = "不是 state/action/image 话题"
+            self.log.info(f"[{self.label}] 不导出主题 {topic_name}（不是 state/action/image 话题）")
             return topic_type, features
 
-        if msg_type == "JointState":
-            extract_feature_common(msg, "position", msg.name, features)
-        elif msg_type == "JointTrajectory":
-            extract_feature_common(msg.points[0], "positions", msg.joint_names, features)
-        elif msg_type == "PoseStamped":
-            extract_feature_PoseStamped(features)
-        elif msg_type == "TwistStamped":
-            extract_feature_TwistStamped(features)
-        elif msg_type in ("CompressedImage", "Image"):
-            img = decode_image(msg)
-            if img is not None:
-                _, _, c = img.shape
-                w = self.config.get("image_width", 640)
-                h = self.config.get("image_height", 480)
-                features["image"] = {
-                    "dtype": "video",
-                    "shape": [h, w, c],
-                    "names": ["height", "width", "channels"],
-                    "info": None,
-                }
-        else:
-            self.log.info(f"不支持消息类型：{msg_type}。不导出主题{topic_name}")
+        try:
+            if msg_type == "JointState":
+                extract_feature_common(msg, "position", msg.name, features)
+            elif msg_type == "JointTrajectory":
+                extract_feature_common(msg.points[0], "positions", msg.joint_names, features)
+            elif msg_type == "PoseStamped":
+                extract_feature_PoseStamped(features)
+            elif msg_type == "TwistStamped":
+                extract_feature_TwistStamped(features)
+            elif msg_type in ("CompressedImage", "Image"):
+                img = decode_image(msg)
+                if img is not None:
+                    _, _, c = img.shape
+                    w = self.config.get("image_width", 640)
+                    h = self.config.get("image_height", 480)
+                    features["image"] = {
+                        "dtype": "video",
+                        "shape": [h, w, c],
+                        "names": ["height", "width", "channels"],
+                        "info": None,
+                    }
+            else:
+                self.skipped_topics[topic_name] = f"不支持的消息类型 {msg_type}"
+                self.log.info(f"[{self.label}] 不支持消息类型：{msg_type}。不导出主题 {topic_name}")
+        except Exception as e:
+            # 单条话题解析失败不应让整个转换挂掉：记下来跳过，最后在汇总里说明
+            self.skipped_topics[topic_name] = f"解析首帧失败 {type(e).__name__}: {e}"
+            self.log.info(f"[{self.label}] 话题 {topic_name} 首帧解析失败（{type(e).__name__}: {e}），不导出")
+            return TopicType.UNKONWN, {}
         return topic_type, features
 
     def read_mcap_file(self) -> Dict[str, List]:
@@ -240,6 +255,12 @@ class McapDataProcess:
                     topic_data[topic_name] = []
                     topic_feature[topic_name] = {"type": topic_type, "feature": feature}
                 else:
+                    # get_topic_type_feature 已记录原因；这里补一条「类型对但取不出 feature」
+                    if topic_type != TopicType.UNKONWN:
+                        msg_type = get_message_type(ros_msg)
+                        reason = f"话题类型 {msg_type} 无法生成 feature（首帧为空或图像解码失败）"
+                        self.skipped_topics.setdefault(topic_name, reason)
+                        self.log.info(f"[{self.label}] {reason}，不导出主题 {topic_name}")
                     topic_skip[topic_name] = True
                     continue
             topic_data[topic_name].append({
@@ -265,11 +286,14 @@ class McapDataProcess:
                     item["frames"].append(frame)
         return episodes
 
-    def extract_compressed_image(self, msg, width, height):
+    def extract_compressed_image(self, msg, width, height, topic_name=""):
         img_bgr = decode_image(msg)
         if img_bgr is None:
             fmt = getattr(msg, "encoding", None) or getattr(msg, "format", "")
-            self.log.info(f"图像解码失败，format: {fmt}")
+            # 按 topic 计数，避免成千上万帧失败时刷屏，最后在保存失败时给出总数
+            self.image_failures[topic_name] = self.image_failures.get(topic_name, 0) + 1
+            if self.image_failures[topic_name] <= 3:
+                self.log.info(f"[{self.label}] 图像解码失败，topic {topic_name}，format: {fmt}")
             return None
         h, w = img_bgr.shape[:2]
         if width > 0 and height > 0 and (w, h) != (width, height):
@@ -291,6 +315,7 @@ class McapDataProcess:
                             msg,
                             self.config.get("image_width", 640),
                             self.config.get("image_height", 480),
+                            topic_name=topic,
                         )
                     )
                     continue
@@ -317,44 +342,88 @@ class McapDataProcess:
 
     def process(self) -> List[dict]:
         topic_data = self.read_mcap_file()
+        if not topic_data:
+            raise FatalError(f"没有可导出的话题，无法转换。{self._skipped_summary()}")
         sampling_freq = self.config.get("sampling_freq", 30)
         aligner = TimeAligner(sampling_freq=sampling_freq, tolerance_ratio=1.5)
         aligned_frames = aligner.align_topics(topic_data)[:-1]  # 末帧间隔不一定满 1/30 秒
+        if not aligned_frames:
+            raise FatalError(
+                f"话题无法对齐到统一时间轴（采样 {sampling_freq}Hz），没有可用帧。"
+                f"已识别话题：{sorted(topic_data)}"
+            )
 
         episodes = self.create_episodes(aligned_frames)
         total = len(episodes)
-        self.log.info(f"共 {total} 个 episodes")
+        self.log.info(f"[{self.label}] 共 {total} 个 episodes，已识别话题 {sorted(topic_data)}")
+        if self.skipped_topics:
+            self.log.info(f"[{self.label}] {self._skipped_summary()}")
 
         episodes_processed = []
+        empty_episodes = []
         for idx, episode in enumerate(episodes):
             if not episode["frames"]:
-                self.log.info(f"跳过 Episode {idx + 1}/{total} 此episode没有数据...")
+                empty_episodes.append(idx + 1)
+                self.log.info(f"[{self.label}] 跳过 Episode {idx + 1}/{total}：此时间段没有对齐后的帧"
+                              f"（{episode['starttime']:.3f} ~ {episode['endtime']:.3f}）")
                 continue
-            self.log.info(f"处理 Episode {idx + 1}/{total} ...")
+            self.log.info(f"[{self.label}] 处理 Episode {idx + 1}/{total}，{len(episode['frames'])} 帧")
             processed = self.process_episode(episode["frames"], idx)
             processed["description"] = episode["description"]
             episodes_processed.append(processed)
         if not episodes_processed:
-            raise FatalError("没有可导出的 episode（没有配置的 state/action/image 话题）")
+            raise FatalError(
+                f"{total} 个标注时间段内都没有可导出的帧，无法生成数据集。"
+                f"{self._skipped_summary()}；"
+                f"空 Episode：{empty_episodes}"
+            )
+
+        # 图像解码失败要单独报：全失败时 saver 会写出空视频或直接崩在底层
+        if self.image_failures:
+            for episode in episodes_processed:
+                for topic, images in episode["images"].items():
+                    if topic in self.image_failures and all(img is None for img in images):
+                        raise FatalError(
+                            f"话题 {topic} 的图像全部解码失败（{self.image_failures[topic]} 帧），"
+                            f"无法生成视频。数据 {self.label}，请检查编码格式（支持 jpeg/png 压缩图、"
+                            f"rgb8/bgr8/mono8/16UC1 原始图）"
+                        )
+            detail = "；".join(f"{t} 失败 {n} 帧" for t, n in self.image_failures.items())
+            self.log.info(f"[{self.label}] 警告：部分图像帧解码失败（{detail}），这些帧以空图写入")
         return episodes_processed
+
+    def _skipped_summary(self) -> str:
+        """把被跳过的 topic 和原因拼成一句话，用于失败信息。"""
+        if not self.skipped_topics:
+            return "（没有识别到任何话题）"
+        detail = "；".join(f"{topic}（{reason}）" for topic, reason in self.skipped_topics.items())
+        return f"已跳过的话题：{detail}"
+
+
+def _job_label(fileid, filename, object_key="") -> str:
+    """日志前缀：objectKey 真名 > 上传名称 > datalistId，带 id 便于检索。"""
+    return dataset_desc({"objectKey": object_key, "filename": filename,
+                         "datalistId": fileid})
 
 
 # ================================================================ 转换纯函数
-def convert(bucket_name, object_name, deviceid, fileid, tasktype, log) -> dict:
+def convert(bucket_name, object_name, deviceid, fileid, tasktype, log,
+            filename=None) -> dict:
     """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey"}。"""
-    log.info(f"开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
+    label = _job_label(fileid, filename, object_name)
+    log.info(f"[{label}] 开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
     local = _download(bucket_name, object_name)
 
     marks = _load_marks(fileid)
     config = _load_robot_config(deviceid)
     if not config.get("state_topic"):
-        log.info("没有配置state topic, 默认使用包含joint_states的主题")
+        log.info(f"[{label}] 没有配置 state topic，默认使用包含 joint_states 的主题")
     if not config.get("action_topic"):
-        log.info("没有配置action topic, 默认使用包含joint_cmd的主题")
+        log.info(f"[{label}] 没有配置 action topic，默认使用包含 joint_cmd 的主题")
     config["task_info"] = {"task": _load_task_desc(fileid), "marks": marks}
 
     mcap_path = Path(to_mcap(local))
-    mdp = McapDataProcess(str(mcap_path), config, marks, log)
+    mdp = McapDataProcess(str(mcap_path), config, marks, log, label=label)
     data_processed = mdp.process()
     config["feature"] = mdp.topic_feature
     output_dir = mcap_path.parent / mcap_path.stem
@@ -366,11 +435,11 @@ def convert(bucket_name, object_name, deviceid, fileid, tasktype, log) -> dict:
         Hdf5Saver(data_processed, output_dir, config).save()
         subname = "hdf5"
     else:
-        raise FatalError(f"不支持的任务类型: {tasktype}")
+        raise FatalError(f"不支持的任务类型: {tasktype}（数据 {label}）")
 
-    log.info(f"开始上传：{output_dir}")
+    log.info(f"[{label}] 开始打包上传：{output_dir}")
     result = _upload_tarball(bucket_name, object_name, output_dir, subname)
-    log.info(f"已上传数据集：{bucket_name}/{result['objectKey']}")
+    log.info(f"[{label}] 已上传数据集：{bucket_name}/{result['objectKey']}")
     return result
 
 
@@ -386,8 +455,11 @@ class ConvertJob(Job):
         bucket = params.get("bucket")
         # normalize 成功后会把 mcapObjectKey 回填进来
         object_key = params.get("mcapObjectKey") or params.get("objectKey")
+        fileid = job.get("mdDatalistId")
+        filename = params.get("filename")
+        label = _job_label(fileid, filename)
         if not bucket or not object_key:
-            raise FatalError("任务参数缺少 bucket / objectKey")
+            raise FatalError(f"任务参数缺少 bucket / objectKey（数据 {label}）")
 
         task_type = int(params.get("taskType") or int(TaskType.LEROBOT))
         try:
@@ -395,16 +467,22 @@ class ConvertJob(Job):
                 bucket_name=bucket,
                 object_name=object_key,
                 deviceid=params.get("deviceId"),
-                fileid=job.get("mdDatalistId"),
+                fileid=fileid,
                 tasktype=task_type,
                 log=log,
+                filename=filename,
             )
         except FileNotFoundError as e:
-            raise SoftError(f"源文件不存在：{e}") from e
+            raise SoftError(f"源文件不存在（数据 {label}）：{bucket}/{object_key}") from e
         except (SoftError, FatalError):
             raise
         except ValueError as e:
-            raise FatalError(str(e)) from e
+            raise FatalError(f"转换失败（数据 {label}）：{e}") from e
+        except Exception as e:
+            # 未预期异常保持原来的「可重试」语义（磁盘/网络抖动等），
+            # 但补上数据标识和异常类型，避免只看到一个裸异常字符串。
+            raise SoftError(f"转换异常（数据 {label}，{bucket}/{object_key}）："
+                            f"{type(e).__name__}: {e}") from e
 
-        log.info(f"转换完成：{bucket}/{result['objectKey']}")
+        log.info(f"[{label}] 转换完成：{bucket}/{result['objectKey']}")
         return result

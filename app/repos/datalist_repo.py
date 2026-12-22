@@ -168,6 +168,18 @@ class DataListRepo:
         bucket, object_key = self._resolve_location(row, row)
         return bucket, object_key, row.get("c_wenjianmingcheng"), row
 
+    def get_names(self, datalist_ids):
+        """批量取 datalistId -> 上传名称（c_wenjianmingcheng），导出记录里用来显示是哪些数据。"""
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return {}
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        rows = db.session.execute(text(f"""
+            SELECT datalistId, c_wenjianmingcheng FROM `lowcode_copy`.`t_datalist`
+            WHERE datalistId IN ({in_ids})
+        """), {"d%d" % n: v for n, v in enumerate(ids)}).mappings().fetchall()
+        return {r["datalistId"]: r["c_wenjianmingcheng"] for r in rows}
+
     def exists_by_dept_and_name(self, owner_department, filename):
         """检查同一部门下是否已有同名且未删除的文件（不区分项目）。
 

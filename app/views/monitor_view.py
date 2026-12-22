@@ -3,6 +3,7 @@
 
 集中放「只看不改业务数据」的查询口子，前缀仍是 /other，对外 URL 都不变：
   GET  /other/jobs          某文件的处理任务进度（t_shujujob）
+  GET  /other/exports       与一组数据相关的导出记录（convert / merge，导出页）
   GET  /other/queue         各类任务队列概况（待处理 / 处理中 / 并发上限）
   GET  /other/joblogs       某个任务的执行日志（t_rizhi）
   GET  /other/getlog        某数据的日志（老接口，t_rizhi，按 shujuid）
@@ -13,7 +14,7 @@ import logging
 
 from flask import Blueprint, request
 
-from app.constants import JobStatus
+from app.constants import JobStatus, TaskType
 from app.repos import OtherRepo
 from app.repos.job_repo import JobRepo
 from app.services.jobs import JobRegistry
@@ -89,6 +90,53 @@ def getQueue():
     except Exception as e:
         message = str(e)
         logging.info(message)
+    return {
+        "code": code,
+        "data": data,
+        "message": message
+    }
+
+
+@bp.route('/exports', methods=['GET'])
+def getExports():
+    """导出记录：查与这组数据相关的 convert / merge 记录（导出页用）。
+
+    query: ?datalistIds=a,b,c（也可用重复的 datalistId=a&datalistId=b）
+    返回 data：
+      {"datalistIds": [...],
+       "exports": [{"jobId","jobType","jobKind","taskType","status","errorMessage",
+                    "createdOn","sourceIds","artifact":{"objectKey","url"}}],
+       "current": {"lerobot": 记录或 null, "hdf5": 记录或 null}}
+    status: 1 待处理 2 处理中 3 成功 4 失败 5 取消
+    current 是这组里「第一个数据」当前最新的同类型导出，前端据此决定按钮文案；
+    artifact.url 每次查询现签，7 天过期问题由后端兜住。
+    """
+    data = None
+    code = 1
+    message = ""
+    try:
+        raw = request.args.getlist('datalistId') + \
+              (request.args.get('datalistIds') or '').split(',')
+        seen = set()
+        ids = [i.strip() for i in raw
+               if i and i.strip() and not (i.strip() in seen or seen.add(i.strip()))]
+        if not ids:
+            raise ValueError("datalistId 不能为空")
+        first = ids[0]
+        exports = repo_job.list_exports(ids)
+        names = repo_job._names(ids)
+        data = {
+            "datalistIds": ids,
+            "names": [names.get(i) or i for i in ids],
+            "exports": exports,
+            "current": {
+                "lerobot": repo_job.current_export(first, int(TaskType.LEROBOT)),
+                "hdf5": repo_job.current_export(first, int(TaskType.HDF5)),
+            },
+        }
+        code = 0
+    except Exception as e:
+        message = str(e)
     return {
         "code": code,
         "data": data,

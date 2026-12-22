@@ -193,6 +193,7 @@ class Dispatcher:
                 return None
             sources.append({
                 "datalistId": job["mdDatalistId"],
+                "filename": params.get("filename"),
                 "bucket": params.get("bucket"),
                 "objectKey": object_key,
                 "userid": params.get("userid"),
@@ -214,24 +215,34 @@ class Dispatcher:
         完整列表放 jobParams.sources；去重维度用排序后的 datalistId 拼接，
         同一组数据重复点幂等，换一组数据得到新任务。
         """
+        from app.constants import TaskType
+
         sources = [s for s in (sources or []) if s and s.get("datalistId")
                    and s.get("bucket") and s.get("objectKey")]
         if len(sources) < 2:
             raise ValueError("合并至少需要两个已转换好的数据集")
 
-        ids = sorted(str(s["datalistId"]) for s in sources)
-        job_id = make_job_id(ids[0], JobType.MERGE, ",".join(ids))
+        # 去重维度 = 排序后的 (datalistId, 产物 objectKey) 全串。
+        # 只带 datalistId 的话，数据重新导出后产物变了、维度却没变，
+        # 会撞回旧 jobId，永远拿不到新产物的合并结果。
+        # 产物名里带时间戳（xxx-lerobot-20261221_151923.tar.gz），所以新导出自然得到新 jobId。
+        key_items = sorted((str(s["datalistId"]), str(s["objectKey"])) for s in sources)
+        ids = [i for i, _ in key_items]
+        job_id = make_job_id(ids[0], JobType.MERGE,
+                             ",".join(f"{i}@{k}" for i, k in key_items))
         if self.repo.get(job_id):
             logger.info(f"merge 任务已存在，复用：{job_id}")
             return {"jobId": job_id, "jobType": JobType.MERGE,
                     "jobKind": "merged", "dependsOn": None, "created": False}
 
+        # filename 只用于日志/错误信息里标识是哪个数据，不参与去重
         params = {
             "bucket": sources[0]["bucket"],
             "objectKey": sources[0]["objectKey"],
             "jobKind": "merged",
             "sources": [
                 {"datalistId": str(s["datalistId"]),
+                 "filename": s.get("filename"),
                  "bucket": s["bucket"],
                  "objectKey": s["objectKey"]}
                 for s in sources
@@ -239,6 +250,9 @@ class Dispatcher:
         }
         if batch_id:
             params["batchId"] = batch_id
+        # 合并只吃 LeRobot 产物，taskType 固定 2。带上它导出页才能用
+        # 「每个源最新 LeRobot 产物」和记录里的产物比对，判断合并是否过期
+        params["taskType"] = int(TaskType.LEROBOT)
         self.repo.enqueue(
             md_datalist_id=str(sources[0]["datalistId"]),
             job_type=JobType.MERGE,
@@ -246,7 +260,8 @@ class Dispatcher:
             max_retry=3,
             created_by=sources[0].get("userid"),
             job_kind="merged",
-            dedupe_key=(ids[0], JobType.MERGE, ",".join(ids)),
+            dedupe_key=(ids[0], JobType.MERGE,
+                        ",".join(f"{i}@{k}" for i, k in key_items)),
             commit=commit,
         )
         logger.info(f"分派 merge：{len(sources)} 个数据集 -> {ids[0]}")
