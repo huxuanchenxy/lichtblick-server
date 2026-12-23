@@ -17,6 +17,8 @@ from app.services.jobs import JobRegistry
 from app.views import bp_dict 
 from app.views import bp_robot
 from app.views import bp_taskaction
+from app.views import bp_collectdemand
+from app.views import bp_project
 from app.schedule.convert_task import start_schedule 
 
 def setup_logging():
@@ -172,5 +174,11 @@ def create_app(initdb=False):
 
     # 任务动作 CRUD（/taskaction）
     app.register_blueprint(bp_taskaction)
+
+    # 采集需求 CRUD（/collectdemand）
+    app.register_blueprint(bp_collectdemand)
+
+    # 项目列表及成员/采集需求从表 CRUD（/project）
+    app.register_blueprint(bp_project)
 
     return app

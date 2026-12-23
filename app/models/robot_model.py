@@ -11,7 +11,7 @@ class JiqirenGuanli(Base):
 
     业务字段映射：
       name       -> c_jiqirenmingcheng   机器人名称
-      model_id   -> c_jiqirenxinghao     机器人型号（字典 autoId，int）
+      model_id   -> c_jiqirenxinghao     机器人型号（字典 c_paixuhao，int）
       sample_freq-> c_sampling_freq      采样频率
       image_width-> c_image_width        图像宽
       image_height-> c_image_height      图像高
@@ -45,7 +45,7 @@ class JiqirenStream(Base):
       guanli_id    -> mdJiqirenguanliId   外键，存主表业务 ID jiqirenguanliId
       name         -> c_mingcheng         数据流名称
       feature      -> c_feature           特征
-      decode_type  -> c_jiemaleixing      解码类型（字典 autoId，int）
+      decode_type  -> c_jiemaleixing      解码类型（字典 c_paixuhao，int）
       decode_value -> c_jiemaleixingzhi   解码类型值（如 position,velocity）
     """
 
