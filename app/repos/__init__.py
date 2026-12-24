@@ -6,4 +6,5 @@ from .project_repo import ProjectRepo
 from .robot_repo import RobotRepo 
 from .job_repo import JobRepo
 from .taskaction_repo import TaskActionRepo
+from .collectdemand_repo import CollectDemandRepo
  
