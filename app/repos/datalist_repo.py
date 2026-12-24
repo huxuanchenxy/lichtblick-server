@@ -96,7 +96,6 @@ class DataListRepo:
             "c_suoshushebei": data.get("c_suoshushebei"),
             "c_suoshurenwu": data.get("c_suoshurenwu"),
             "c_renwudongzuo": data.get("c_renwudongzuo"),
-            "c_suoshuceshirenwu": data.get("c_suoshuceshirenwu"),
             "c_suolvetu": data.get("c_suolvetu"),
         }
 
@@ -239,7 +238,7 @@ class DataListRepo:
         "c_qingxizhuangtai", "c_wenjianquanlujing",
         "c_wenjianleixing",
         "c_suoshushebei", "c_suoshurenwu",
-        "c_renwudongzuo", "c_suoshuceshirenwu", "c_suolvetu",
+        "c_renwudongzuo", "c_suolvetu",
         "modifiedBy",
     )
 
