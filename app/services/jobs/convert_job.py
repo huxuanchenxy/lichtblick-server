@@ -16,7 +16,7 @@
 
 只做业务：不写 t_shujujob 状态、不写 t_rizhi、不写老的 t_zhuanhuanliebiao。
 """
-import re
+import logging
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List
@@ -31,13 +31,17 @@ from app.constants import JobType, TaskType, TopicType
 from app.converter.Hdf5_saver import Hdf5Saver
 from app.converter.Lerobot_saver import LerobotSaver
 from app.converter.time_aligner import TimeAligner
-from app.repos import AnnonationRepoNew, OtherRepo
+from app.repos import AnnonationRepoNew, DictRepo, OtherRepo, RobotRepo
 from app.services.jobs.base import FatalError, Job, SoftError
 from app.services.jobs.normalize_job import _download, _upload_tarball, to_mcap
+from app.services.jobs.robot_config import build_topics, classify_by_name, topic_key
 from app.utils.dataset_label import dataset_desc
 
 repoAnno = AnnonationRepoNew()
 repoOther = OtherRepo()
+repoRobot = RobotRepo()
+dictRepo = DictRepo()
+logger = logging.getLogger(__name__)
 
 
 # ================================================================ 标注 / 设备配置
@@ -70,11 +74,66 @@ def _default_robot_config() -> dict:
     }
 
 
+def _dict_name(dict_type, value):
+    """字典 autoId -> 中文名；空值或查不到时原样返回。
+
+    机器人表的 c_jiqirenxinghao / c_jiemaleixing 存的是字典 autoId
+    （如 autoId=7 对应"大疆AAA"），不是 c_paixuhao。
+    """
+    if value is None or value == "":
+        return value
+    for item in dictRepo.get_all(dict_type):
+        if str(item.id) == str(value):
+            return item.label_zh
+    return value
+
+
 def _load_robot_config(deviceid) -> dict:
-    config = repoOther.get_device_config(deviceid) if deviceid else None
-    if config is None:
-        return _default_robot_config()
-    return config
+    """按机器人 ID（t_datalist.c_suoshushebei = t_jiqirenguanli.jiqirenguanliId）读配置。
+
+    返回结构与 /robot/get 的 data 一致，只是把 streams 换成 topics：
+
+      {
+        "id": "0001038-...", "name": "机器人名称", "modelId": "型号名",
+        "sampleFreq": 30, "imageWidth": 640, "imageHeight": 480,
+        "topics": [
+          {"name": "io_teleop/joint_cmd", "toFeature": "action",
+           "decodeType": "JointState", "decodeValue": "position"},
+          {"name": "/ob_camera_01/.../compressed", "toFeature": "observation.images.ob_camera_01",
+           "decodeType": "CompressedImage"}            # 图像没有导出字段就不带 decodeValue
+        ]
+      }
+
+    modelId / decodeType 已由字典 autoId 翻译成中文名。
+    机器人不存在、没配数据流、或数据没挂设备时返回 None，调用方用默认配置。
+    """
+    if not deviceid:
+        return None
+    robot = repoRobot.get_next_by_robot_id(deviceid)
+    if not robot:
+        logger.warning("机器人配置未命中：%s（t_jiqirenguanli 没有这条记录），"
+                       "按 topic 名自动识别", deviceid)
+        return None
+    return {
+        "id": robot["id"],
+        "name": robot["name"],
+        "modelId": _dict_name("机器人型号", robot.get("modelId")),
+        "sampleFreq": robot.get("sampleFreq"),
+        "imageWidth": robot.get("imageWidth"),
+        "imageHeight": robot.get("imageHeight"),
+        "topics": [{
+            "name": s.get("name"),
+            "toFeature": s.get("feature"),
+            "decodeType": _dict_name("解码类型", s.get("decodeType")),
+            "decodeValue": s.get("decodeValue"),
+        } for s in robot.get("streams") or []],
+    }
+
+
+def _topic_matches(item, topic_name) -> bool:
+    """机器人配置里的 topic 名与 mcap 里的 topic 是否同一条（去前导 / 后比较）。"""
+    configured = topic_key(item.get("name"))
+    return configured != "" and configured == topic_key(topic_name)
 
 
 # ================================================================ 消息解析
@@ -166,13 +225,16 @@ def decode_image(msg):
 
 # ================================================================ 转换主体
 class McapDataProcess:
-    def __init__(self, mcap_path, robot_config: Dict[str, Any], marks, log, label: str = ""):
+    def __init__(self, mcap_path, robot_config: Dict[str, Any], marks, log, label: str = "",
+                 topics: Dict[str, dict] = None):
         self.mcap_path = mcap_path
         self.config = robot_config
         self.marks = marks
         self.log = log
         # 日志前缀：并发跑多个 convert 时，t_rizhi 里靠它区分是哪条数据
         self.label = label
+        # 机器人配置里的 topic 表 {topic_key: {name, feature, kind, fields, msg_type}}
+        self.topics: Dict[str, dict] = topics or {}
         self.topic_feature: Dict[str, dict] = {}
         # 被跳过的 topic 及原因，结束时打印汇总；失败时用于讲清楚为什么没有数据
         self.skipped_topics: Dict[str, str] = {}
@@ -180,37 +242,44 @@ class McapDataProcess:
         self.image_failures: Dict[str, int] = {}
 
     def get_topic_type_feature(self, topic_name, msg):
-        """判断 topic 类型（state / action / image），并生成该话题的 feature 描述。"""
-        topic_type = TopicType.UNKONWN
-        state_topic = self.config.get("state_topic", [])
-        if not state_topic:
-            if re.search("joint_states", topic_name, re.IGNORECASE):
-                topic_type = TopicType.STATE
-        elif any(item["name"] == topic_name for item in state_topic):
-            topic_type = TopicType.STATE
+        """按机器人配置判定 topic 类型（state / action / image），并生成 feature 描述。
 
-        action_topic = self.config.get("action_topic", [])
-        if not action_topic:
-            if re.search("joint_cmd", topic_name, re.IGNORECASE):
-                topic_type = TopicType.ACTION
-        elif any(item["name"] == topic_name for item in action_topic):
-            topic_type = TopicType.ACTION
-
+        只看配置（convert 时会把 McapDataProcess.topics 作为 self.topics 传进来）：
+          - 配置里有的 topic：用配置的类型
+          - 配置里没有、或压根没配机器人：按 topic 名猜（joint_states / joint_cmd 等）
+        state / action 按 decodeValue 裁剪字段（见下方 keep）。
+        """
+        short = topic_key(topic_name)
         msg_type = get_message_type(msg)
-        if msg_type in ("CompressedImage", "Image"):
-            topic_type = TopicType.IMAGE
+        configured = (self.topics or {}).get(short)
+
+        if configured:
+            topic_type = TopicType(configured["kind"])
+        else:
+            # 配置里没有：按 topic 名猜；消息本身是图像的一律按图像走
+            if msg_type in ("CompressedImage", "Image"):
+                topic_type = TopicType.IMAGE
+            else:
+                topic_type = classify_by_name(topic_name)
+            if topic_type != TopicType.UNKONWN:
+                self.log.info(f"[{self.label}] 主题 {topic_name} 不在机器人配置里，"
+                              f"按 topic 名识别为 {TopicType(topic_type).name}")
 
         features = {}
+        feature_name = (configured or {}).get("feature")
         if topic_type == TopicType.UNKONWN:
             self.skipped_topics[topic_name] = "不是 state/action/image 话题"
-            self.log.info(f"[{self.label}] 不导出主题 {topic_name}（不是 state/action/image 话题）")
+            self.log.info(f"[{self.label}] 不导出主题 {topic_name}"
+                          f"（不是 state/action/image 话题，消息类型 {msg_type}）")
             return topic_type, features
 
         try:
             if msg_type == "JointState":
                 extract_feature_common(msg, "position", msg.name, features)
+                extract_feature_common(msg, "velocity", msg.name, features)
             elif msg_type == "JointTrajectory":
                 extract_feature_common(msg.points[0], "positions", msg.joint_names, features)
+                extract_feature_common(msg.points[0], "velocities", msg.joint_names, features)
             elif msg_type == "PoseStamped":
                 extract_feature_PoseStamped(features)
             elif msg_type == "TwistStamped":
@@ -235,25 +304,59 @@ class McapDataProcess:
             self.skipped_topics[topic_name] = f"解析首帧失败 {type(e).__name__}: {e}"
             self.log.info(f"[{self.label}] 话题 {topic_name} 首帧解析失败（{type(e).__name__}: {e}），不导出")
             return TopicType.UNKONWN, {}
+
+        # 按配置的 decodeValue 裁剪：state/action 只留指定字段
+        keep = (configured or {}).get("fields") or []
+        if keep and topic_type != TopicType.IMAGE:
+            dropped = [f for f in features if f not in keep]
+            features = {f: v for f, v in features.items() if f in keep}
+            if dropped:
+                self.log.info(f"[{self.label}] 主题 {topic_name} 按配置只导出 {keep}，"
+                              f"忽略 {dropped}")
+            if not features:
+                self.skipped_topics[topic_name] = f"配置的导出字段 {keep} 在消息里没有"
+                self.log.info(f"[{self.label}] 话题 {topic_name} 配置导出字段 {keep} 取不到，不导出")
+                return TopicType.UNKONWN, {}
+
+        if topic_type != TopicType.IMAGE and feature_name:
+            self.log.info(f"[{self.label}] 主题 {topic_name} 按机器人配置导出为 {feature_name}")
         return topic_type, features
 
     def read_mcap_file(self) -> Dict[str, List]:
-        """读出所有可导出话题 -> [{timestamp(秒), data}]，其余话题跳过。"""
+        """按机器人配置读出需要导出的 topic -> [{timestamp(秒), data}]，其余话题跳过。
+
+        只解码配置里有的 topic：没配的（/tf、/robot_description 等）连 ROS 消息
+        都不解析，大 mcap 能省不少时间和内存。
+        没配机器人（config 为空）时才退回老行为：按 topic 名猜。
+        """
         with open(self.mcap_path, "rb") as f:
             data = f.read()
         reader = make_reader(BytesIO(data),
                              decoder_factories=[ROS2DecoderFactory(), ROS1DecoderFactory()])
 
+        configured = self.topics or {}
+        skip_all = self.config.get("skip_unconfigured", False) and bool(configured)
         topic_data, topic_feature, topic_skip = {}, {}, {}
         for _schema, channel, message, ros_msg in reader.iter_decoded_messages():
             topic_name = channel.topic
             if topic_name in topic_skip:
                 continue
             if topic_name not in topic_data:
+                if skip_all and topic_key(topic_name) not in configured:
+                    topic_skip[topic_name] = True
+                    self.skipped_topics.setdefault(topic_name, "不在机器人配置里")
+                    continue
                 topic_type, feature = self.get_topic_type_feature(topic_name, ros_msg)
                 if topic_type != TopicType.UNKONWN and feature:
                     topic_data[topic_name] = []
-                    topic_feature[topic_name] = {"type": topic_type, "feature": feature}
+                    entry = {
+                        "type": topic_type,
+                        "feature": feature,
+                        # 映射的 feature 名，saver 用它决定列名 / 视频目录名
+                        "feature_name": (configured.get(topic_key(topic_name)) or {})
+                                         .get("feature"),
+                    }
+                    topic_feature[topic_name] = entry
                 else:
                     # get_topic_type_feature 已记录原因；这里补一条「类型对但取不出 feature」
                     if topic_type != TopicType.UNKONWN:
@@ -268,6 +371,13 @@ class McapDataProcess:
                 "data": ros_msg,
             })
         self.topic_feature = topic_feature
+        if skip_all:
+            # 配置了却没出现在 mcap 里的话题单独提示：多半是 topic 名填错了
+            missing = [v["name"] for k, v in configured.items()
+                       if k not in {topic_key(t) for t in topic_feature}]
+            if missing:
+                self.log.info(f"[{self.label}] 机器人配置里的这些 topic 在 mcap 中没找到"
+                              f"（或取不出数据）：{missing}")
         return topic_data
 
     def create_episodes(self, aligned_frames: List[Dict]) -> List[dict]:
@@ -409,21 +519,47 @@ def _job_label(fileid, filename, object_key="") -> str:
 # ================================================================ 转换纯函数
 def convert(bucket_name, object_name, deviceid, fileid, tasktype, log,
             filename=None) -> dict:
-    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey"}。"""
+    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey"}。
+
+    导出的 topic 完全由机器人配置决定（配置里的 topics）；机器人没配或数据没挂机器人时，
+    退回按 topic 名识别，与改造前一致。
+    """
     label = _job_label(fileid, filename, object_name)
     log.info(f"[{label}] 开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
     local = _download(bucket_name, object_name)
-
     marks = _load_marks(fileid)
-    config = _load_robot_config(deviceid)
-    if not config.get("state_topic"):
-        log.info(f"[{label}] 没有配置 state topic，默认使用包含 joint_states 的主题")
-    if not config.get("action_topic"):
-        log.info(f"[{label}] 没有配置 action topic，默认使用包含 joint_cmd 的主题")
+
+    robot = _load_robot_config(deviceid)
+    topics, errors = build_topics(robot) if robot else ({}, [])
+    config = _default_robot_config()
     config["task_info"] = {"task": _load_task_desc(fileid), "marks": marks}
+    if robot:
+        config["robot_type"] = robot.get("name") or config["robot_type"]
+        config["sampling_freq"] = robot.get("sampleFreq") or config["sampling_freq"]
+        config["image_width"] = robot.get("imageWidth") or config["image_width"]
+        config["image_height"] = robot.get("imageHeight") or config["image_height"]
+        # 配置了机器人就只导配置里的 topic；没配成的 topic 也不导，避免凭空多出列
+        config["skip_unconfigured"] = True
+        state_names = [t["name"] for t in topics.values() if t["kind"] == TopicType.STATE]
+        action_names = [t["name"] for t in topics.values() if t["kind"] == TopicType.ACTION]
+        image_names = [t["name"] for t in topics.values() if t["kind"] == TopicType.IMAGE]
+        log.info(f"[{label}] 使用机器人配置：{robot.get('name')}（{deviceid}）；"
+                 f"state={state_names} action={action_names} image={image_names} "
+                 f"采样 {config['sampling_freq']}Hz")
+        if errors:
+            detail = "；".join(f"{name}：{reason}" for name, reason in errors)
+            raise FatalError(
+                f"机器人 {robot.get('name')}（{deviceid}）有 {len(errors)} 条 topic 配置"
+                f"的 feature 无法识别，请在前端改正后重新导出。{detail}（数据 {label}）"
+            )
+        if not topics:
+            raise FatalError(f"机器人 {robot.get('name')}（{deviceid}）没有可用的 topic 配置，"
+                             f"无法确定要导出哪些数据（数据 {label}）")
+    else:
+        log.info(f"[{label}] 没有可用的机器人配置，按 topic 名识别 state / action / image")
 
     mcap_path = Path(to_mcap(local))
-    mdp = McapDataProcess(str(mcap_path), config, marks, log, label=label)
+    mdp = McapDataProcess(str(mcap_path), config, marks, log, label=label, topics=topics)
     data_processed = mdp.process()
     config["feature"] = mdp.topic_feature
     output_dir = mcap_path.parent / mcap_path.stem

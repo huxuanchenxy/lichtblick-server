@@ -194,6 +194,32 @@ class RobotRepo:
     def delete_stream(self, stream_id):
         return self.update_stream(stream_id, {'is_deleted': 1})
 
+    # ---------- 机器人配置（convert 用：topic 归属 + 字段映射） ----------
+    def get_next_by_robot_id(self, robot_id):
+        """按机器人业务 ID（jiqirenguanliId）取机器人 + 全部数据流，形状同 /robot/get 的 data。
+
+        机器人不存在（含已逻辑删除）返回 None，由调用方决定降级。
+        """
+        if not robot_id:
+            return None
+        robot = self.get_by_business_id(robot_id)
+        if robot is None:
+            return None
+        return {
+            "id": robot.jiqirenguanliId,
+            "name": robot.name,
+            "modelId": robot.model_id,
+            "sampleFreq": robot.sample_freq,
+            "imageWidth": robot.image_width,
+            "imageHeight": robot.image_height,
+            "streams": [{
+                "name": s.name,
+                "feature": s.feature,
+                "decodeType": s.decode_type,
+                "decodeValue": s.decode_value,
+            } for s in self.get_streams(robot.jiqirenguanliId)],
+        }
+
     # ---------- 批量：复制 / 导入（单事务） ----------
     def insert_full(self, robot, streams, user_id=None, dep_id=None):
         """插入一台机器人及其全部导出规则（单事务）。

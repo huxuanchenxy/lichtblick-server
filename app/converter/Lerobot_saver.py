@@ -187,30 +187,67 @@ class LerobotSaver:
         return info["type"]
 
     def topic_to_feature(self, topic_name):
+        """产物里的名字 = 配置的 feature，原样使用。
+
+        配置只允许 action / observation.state / observation.images.* 三种前缀，
+        所以这里不再补前缀；任何情况都不做猜测。
+        """
         feature_config = self.config["feature"]
         info = feature_config[topic_name]
-        name = topic_name.lstrip("/").replace("/", "_")
-        if info["type"] == TopicType.STATE:
-            feature_name = f"{name}"
-        elif info["type"] == TopicType.ACTION:   
-            feature_name = f"{name}"
-        elif info["type"] == TopicType.IMAGE:
-            feature_name = f"observation.images.{name}"
-        return feature_name
-    
+        mapped = str(info.get("feature_name") or "").strip()
+        if not mapped:
+            # 没走机器人配置的老数据：沿用 topic 名，与改造前一致
+            return topic_name.lstrip("/").replace("/", "_")
+        return mapped
+
+    def _field_names(self, value, taken):
+        """一个字段的维度名：优先用消息里的关节名，重复或缺名时才追加序号。
+
+        taken 是同一 (feature, field) 下已经用掉的名字集合，会原地更新。
+
+        例（关节名唯一）：left_joint1 / left_joint2 ...
+        例（两条 topic 都叫 jaw）：jaw.1 / jaw.2
+        例（没有关节名，PoseStamped）：x / y / z
+        """
+        names = [str(n).strip() for n in (value.get("names") or [])]
+        dims = value["shape"][0]
+        if len(names) != dims or not any(names):
+            # 没有名字（PoseStamped 的 x/y/z 等本来就带）或长度对不上：用序号
+            names = [str(i) for i in range(dims)]
+
+        result = []
+        for name in names:
+            unique = name or "dim"
+            if unique in taken:
+                # 重名：从 1 开始往后找第一个没被占用的
+                i = 1
+                while f"{unique}.{i}" in taken:
+                    i += 1
+                unique = f"{unique}.{i}"
+            taken.add(unique)
+            result.append(unique)
+        return result
+
     def merge_feature(self, feature_config, type):
+
         all_names = []
         shape = 0
+        # 同一 feature 下可能有多个 topic 合并（机械臂 + 夹爪），
+        # 每个字段的名字要跨 topic 去重：默认用消息里的关节名，
+        # 只有真的重复（或没有名字）时才在后面追加序号。
+        used = {}   # (feature, field) -> 已经用掉的名字集合
+
         for topic_name, info in feature_config.items():
             fields = info["feature"]
             feature_name = self.topic_to_feature(topic_name)
-            if info["type"] == type:
-                for field, value in fields.items():
-                    names = value["names"]
-                    result = [f'{feature_name}.{field}.{s}' for s in names]
-                    all_names.extend(result)
-                    shape = shape + value["shape"][0]
-        
+            if info["type"] != type:
+                continue
+            for field, value in fields.items():
+                taken = used.setdefault((feature_name, field), set())
+                for name in self._field_names(value, taken):
+                    all_names.append(f"{feature_name}.{field}.{name}")
+                shape = shape + value["shape"][0]
+
         if shape > 0:
             return {
                 "dtype": "float32",
@@ -327,8 +364,10 @@ class LerobotSaver:
             df_images = pd.DataFrame()
             for topic_name, images in episode["images"].items():
                 if images:
-                    camera_name = topic_name.lstrip("/").replace("/", "_")
-                    video_path = chunk_video_dir / f"observation.images.{camera_name}" 
+                    # 视频目录名就是配置的 feature（如 observation.images.ob_camera_01），
+                    # 与 info.json 的 key 完全一致
+                    video_key = self.topic_to_feature(topic_name)
+                    video_path = chunk_video_dir / video_key
                     if not video_path.exists():
                         video_path.mkdir(parents=True, exist_ok=True)
 
@@ -336,9 +375,7 @@ class LerobotSaver:
                     fps = self.config.get('sampling_freq', 30)
                     self._save_video(images, str(video_file), fps)
                     total_videos = total_videos + 1
-                    df_image = pd.DataFrame({
-                        f'observation.images.{camera_name}': images
-                    })
+                    df_image = pd.DataFrame({video_key: images})
                     df_images = pd.concat([df_images, df_image], axis=1)
             
             # 保存状态和动作到 parquet

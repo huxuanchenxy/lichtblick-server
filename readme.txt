@@ -18,6 +18,9 @@ wsl:
 conda active lichtblick-server-py312
 python -m lerobot.scripts.convert_dataset_v21_to_v30 --repo-id test --root ../../test/d1
 
+HDF5:
+格式按照ALOHA规范存储
+
 =============================================
 低代码权限说明：
 {
