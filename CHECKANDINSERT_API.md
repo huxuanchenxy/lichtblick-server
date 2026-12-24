@@ -43,9 +43,12 @@ body 为 JSON，字段可选，不传的用默认值。前端通常传这几个�
 | 模式 | `c_wenjianmingcheng`（记录名/查重键） | `c_wenjianquanlujing`（更新时传） | 下载签名 |
 |---|---|---|---|
 | 单个文件 | 文件名，如 `after.pdf` | `桶/部门id/文件名` | 后端生成，可下载 |
-| 整个文件夹 | 文件夹名，如 `zw0825` | `桶/部门id/文件夹名/`（目录前缀，结尾 `/`） | 不生成（目录无法单文件下载） |
+| 整个文件夹 | 文件夹名，如 `zw0825` | `桶/部门id/文件夹名/`（目录前缀，结尾 `/`） | 后端打包 `<部门id>/<文件夹名>.zip` 后生成 MinIO 预签名 URL |
 
 - 文件夹模式下，文件夹内所有文件按**相对路径**保留目录结构存入 MinIO（如 `部门id/zw0825/data/chunk-000/xxx.parquet`），但数据库只登记一条记录，用文件夹名查重。
+- MinIO 无目录对象，单条预签名 URL 无法下载整个文件夹。`/updatedatalist` 在主字段提交后，后端会把该目录流式打包成与文件夹同级的 `<部门id>/<文件夹名>.zip`（临时文件中转、内存恒定、ZIP_STORED 不二次压缩），再生成该 zip 的 MinIO 单文件预签名 GET URL，按
+  `[{"name":"<文件夹名>.zip","url":"http://10.89.33.94:4002/uav/<部门id>/<文件夹名>.zip?X-Amz-..."}]`
+  回填 `c_fileLocationMinio`，格式与单文件完全一致，平台可直接识别并弹出下载。`c_wenjianquanlujing` 仍为目录前缀，不影响后端任务解析。
 - 同一部门下同名文件夹视为重复（`code=-1001`），与文件模式一致。
 
 ## 返回值
@@ -112,7 +115,7 @@ if (uploadSucceeded) {
       c_wenjianquanlujing: fullPath, // 格式：桶/部门id/文件名
     }),
   }).then((r) => r.json())
-  const downloadUrl = upd.data?.downloadUrl // 后端生成的签名，可直接展示（文件夹模式为空）
+  const downloadUrl = upd.data?.downloadUrl // 后端生成的 MinIO 预签名（文件夹模式为打包 zip 的签名）
 } else {
   // 失败/取消 → 逻辑删除记录
   await fetch('/other/deletedatalist', {
@@ -128,6 +131,6 @@ if (uploadSucceeded) {
 文件夹模式与上面流程完全一致，只有两处不同：
 
 1. `c_wenjianmingcheng` 传**文件夹名**（如 `zw0825`），不是某个文件名；整批文件共用这一条记录和这个查重键。
-2. 更新时 `c_wenjianquanlujing` 传**目录前缀**（`桶/部门id/文件夹名/`，结尾带 `/`），后端不会生成单文件下载签名，`downloadUrl` 为空。
+2. 更新时 `c_wenjianquanlujing` 传**目录前缀**（`桶/部门id/文件夹名/`，结尾带 `/`），后端会流式打包 `<部门id>/<文件夹名>.zip` 并回填该 zip 的 MinIO 预签名 URL，`downloadUrl` 返回同一地址。
 
 文件在 MinIO 中按相对路径保留完整目录结构；查重只按文件夹名判断，同部门同名文件夹会被拦截。

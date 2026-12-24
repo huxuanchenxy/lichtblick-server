@@ -318,6 +318,28 @@ class DataListRepo:
             raise
 
         bucket, object_key = self._resolve_location(data, row)
+        # 文件夹模式（LeRobot 等，c_wenjianquanlujing 以 / 结尾）：
+        # MinIO 没有目录对象，单文件预签名无法下载整个文件夹。
+        # 后端流式把目录打包成与文件夹同级的 <部门id>/<文件夹名>.zip，
+        # 再生成 MinIO 单文件预签名 GET URL 回填 c_fileLocationMinio，
+        # 格式与单文件完全一致：[{"name":"xxx.zip","url":"http://.../uav/.../xxx.zip?X-Amz-..."}]，
+        # 平台可直接识别并弹出下载；c_wenjianquanlujing 仍为目录前缀，不影响任务解析。
+        if (object_key or '').endswith('/') and updates.get("c_fileLocationMinio") in (None, ""):
+            folder_name = object_key.rstrip('/').rsplit('/', 1)[-1] or (filename or 'folder')
+            zip_key = f"{object_key.rstrip('/')}.zip"
+            try:
+                from app.utils.minio_upload import pack_folder_to_minio, presign_url
+                info = pack_folder_to_minio(
+                    object_key, zip_key=zip_key, top_name=folder_name, bucket=bucket)
+                get_url = presign_url('GET', info['zipKey'], bucket=info['bucket'])
+                self.update_download_location_by_id(
+                    datalist_id, get_url, f"{folder_name}.zip")
+                download_url = get_url
+                logging.info("[folder-zip] 打包并回填下载链接: %s/%s -> %s (%s bytes, %s files)",
+                             info['bucket'], info['zipKey'], get_url, info['size'], info['files'])
+            except Exception as exc:
+                logging.warning("[folder-zip] 打包或回填 c_fileLocationMinio 失败: %s", exc)
+
         base_params = {
             "bucket": bucket,
             "objectKey": object_key,
@@ -409,6 +431,29 @@ class DataListRepo:
 
         result = db.session.execute(sql, params)
         return result.rowcount
+
+    def update_download_location_by_id(self, datalist_id, download_url, name):
+        """按 datalistId 回填 c_fileLocationMinio（文件夹 zip 的 MinIO 预签名 URL）。
+
+        格式与单文件完全一致：[{"name": "<文件夹名>.zip", "url": "<MinIO 预签名 GET URL>"}]。
+        """
+        value = json.dumps([{"name": name, "url": download_url}], ensure_ascii=False)
+        sql = text("""
+            UPDATE `lowcode_copy`.`t_datalist`
+            SET c_fileLocationMinio = :location, modifiedOn = :modifiedOn
+            WHERE datalistId = :datalistId AND isDeleted = 0
+        """)
+        try:
+            result = db.session.execute(sql, {
+                "location": value,
+                "modifiedOn": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "datalistId": datalist_id,
+            })
+            db.session.commit()
+            return result.rowcount
+        except Exception:
+            db.session.rollback()
+            raise
 
     def update_by_dept_name_project(self, owner_department, project, filename, updates):
         """按 isDeleted=0 + 部门 + 项目 + 文件名 更新 t_datalist，返回受影响行数。
