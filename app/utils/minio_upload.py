@@ -70,7 +70,7 @@ def _client(cfg):
 
 # ---------------------------------------------------------------- 预签名（SDK）
 def presign_url(method, key, upload_id=None, part_number=None,
-                now=None, overrides=None):
+                now=None, overrides=None, bucket=None):
     """
     用 minio SDK 客户端的 get_presigned_url 生成一条直连 MinIO 的预签名 URL。
 
@@ -107,12 +107,63 @@ def presign_url(method, key, upload_id=None, part_number=None,
     client = _client(cfg)
     return client.get_presigned_url(
         method,
-        cfg['bucket'],
+        bucket or cfg['bucket'],
         object_key,
         expires=timedelta(seconds=cfg['expires']),
         extra_query_params=extra_params,
         **kwargs,
     )
+
+
+# ---------------------------------------------------------------- 文件夹打包（SDK）
+def pack_folder_to_minio(prefix, zip_key=None, top_name=None, bucket=None, chunk_size=64 * 1024):
+    """把 MinIO 目录前缀下的所有对象流式打包成 zip，并回传到同桶指定 key。
+
+    - 用 tempfile.TemporaryFile 落磁盘中转（自动删除），内存占用恒定，可处理 GB 级 LeRobot 数据集；
+    - ZIP_STORED 不二次压缩（parquet/mp4/mcap 等本身已压缩），避免 CPU 成为瓶颈；
+    - zip 内保留 <top_name>/<相对路径> 完整目录结构（top_name 默认为文件夹名）。
+
+    返回 {'bucket', 'zipKey', 'size', 'files'}。
+    """
+    import tempfile
+    import zipfile
+
+    cfg = _config()
+    bucket = bucket or cfg['bucket']
+    prefix = str(prefix or '').lstrip('/')
+    if not prefix.endswith('/'):
+        prefix += '/'
+    zip_key = str(zip_key if zip_key is not None else (prefix.rstrip('/') + '.zip')).lstrip('/')
+    top_name = top_name or prefix.rstrip('/').rsplit('/', 1)[-1] or 'folder'
+
+    client = _client(cfg)
+    objects = list(client.list_objects(bucket, prefix=prefix, recursive=True))
+    if not objects:
+        raise ValueError(f'目录下没有可打包的对象：{bucket}/{prefix}')
+
+    with tempfile.TemporaryFile() as tmp:
+        with zipfile.ZipFile(tmp, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for obj in objects:
+                rel = obj.object_name[len(prefix):].lstrip('/')
+                if not rel:
+                    continue
+                arcname = f"{top_name}/{rel}"
+                resp = client.get_object(bucket, obj.object_name)
+                try:
+                    with zf.open(arcname, 'w', force_zip64=True) as entry:
+                        for chunk in resp.stream(chunk_size):
+                            entry.write(chunk)
+                finally:
+                    resp.close()
+                    resp.release_conn()
+        size = tmp.tell()
+        tmp.seek(0)
+        client.put_object(
+            bucket, zip_key, tmp, length=size,
+            content_type='application/zip',
+            num_parallel_uploads=1,  # 同一文件句柄只顺序读取，避免并发读串位
+        )
+    return {'bucket': bucket, 'zipKey': zip_key, 'size': size, 'files': len(objects)}
 
 
 # ---------------------------------------------------------------- 未完成上传（SDK）
