@@ -1,15 +1,17 @@
 """项目列表及从表 CRUD 接口（url_prefix=/project）。
 
 对应明道云表：
-  t_xiangmuliebiao    项目列表主表（entityCode 1006，业务 ID 0001006-...）
-  t_xiangmuchengyuan  项目成员从表（entityCode 1030，业务 ID 0001030-...）
-  t_xiangmucaijixuqiu 项目采集需求从表（entityCode 1042，业务 ID 0001042-...）
+  t_xiangmuliebiao     项目列表主表（entityCode 1006，业务 ID 0001006-...）
+  t_xiangmuchengyuan   项目成员从表（entityCode 1030，业务 ID 0001030-...）
+  t_xiangmucaijixuqiu  项目采集需求从表（entityCode 1042，业务 ID 0001042-...）
+  t_xiangmurenwudongzuo 项目任务动作从表（entityCode 1043，业务 ID 0001043-...）
 
 遵循项目现有约定：
   - 响应统一 {code, data, message}，code=0 成功；
   - @parse_params 合并 GET/POST 参数到 request.params；
   - 业务 ID 优先，兼容自增 autoId；删除为逻辑删除（主从级联）；
-  - 用户/采集需求选项按当前角色过滤：管理员查全部，非管理员按 depId=ownerDepartment 筛选。
+  - 用户/采集需求选项按当前角色过滤：管理员查全部，非管理员按 depId=ownerDepartment 筛选；
+  - 任务动作逻辑同 /taskaction：字典 c_paixuhao、{A}/{B} 占位符校验与描述补全。
 """
 
 import json
@@ -27,6 +29,9 @@ repo = ProjectRepo()
 dict_repo = DictRepo()
 
 DICT_TYPE_TASK = '任务类型'
+DICT_TYPE_SKILL = '采集动作'
+DICT_TYPE_OBJECT_A = '操作物体'
+DICT_TYPE_OBJECT_B = '操作目标'
 ADMIN_ROLE_ID = '0000023-00000000000000000000000000000001'
 ADMIN_ROLE_NAMES = {'管理员角色', '系统管理员', '管理员'}
 
@@ -71,6 +76,30 @@ def _task_type_map():
         if item.sort_order is not None:
             result[int(item.sort_order)] = item.label_zh or ''
     return result
+
+
+def _action_label_map():
+    """任务动作相关字典 (类型, c_paixuhao) -> 中文名，避免跨类型 code 冲突。"""
+    result = {}
+    for item in dict_repo.get_all():
+        if item.sort_order is not None:
+            result[(item.dict_type, int(item.sort_order))] = item.label_zh or ''
+    return result
+
+
+def _dict_label(item_id, labels, expected_type):
+    """按 (字典类型, c_paixuhao) 取中文名。"""
+    if item_id in (None, ''):
+        return ''
+    try:
+        return labels.get((expected_type, int(item_id)), '')
+    except (TypeError, ValueError):
+        return ''
+
+
+def _fill_template(template, objecta_label, objectb_label):
+    text = template or ''
+    return text.replace('{A}', objecta_label or '').replace('{B}', objectb_label or '')
 
 
 def _parse_date(value):
@@ -163,6 +192,22 @@ def demand_to_dict(item, task_types=None):
     }
 
 
+def task_action_to_dict(item, labels=None):
+    labels = labels if labels is not None else _action_label_map()
+    return {
+        'id': item.id,
+        'xiangmurenwudongzuoId': item.xiangmurenwudongzuoId,
+        'skill': item.skill,
+        'objecta': item.objecta,
+        'objectb': item.objectb,
+        'skillLabel': _dict_label(item.skill, labels, DICT_TYPE_SKILL),
+        'objectaLabel': _dict_label(item.objecta, labels, DICT_TYPE_OBJECT_A),
+        'objectbLabel': _dict_label(item.objectb, labels, DICT_TYPE_OBJECT_B),
+        'descriptions': item.descriptions or '',
+        'createdOn': _format_datetime(item.createdOn),
+    }
+
+
 def project_to_dict(item, member_count=0, demand_count=0, department_names=None):
     owner_department = item.ownerDepartment or ''
     if department_names is None:
@@ -191,33 +236,77 @@ def _resolve_main_payload(params):
     }, None
 
 
+def _resolve_task_action(raw, index, labels):
+    """校验单条项目任务动作，逻辑同 /taskaction 的 _resolve_payload。"""
+    prefix = f'第 {index + 1} 条任务动作'
+    if not isinstance(raw, dict):
+        return None, f'{prefix}格式错误'
+    skill_id = _int(raw.get('skill'))
+    if not skill_id:
+        return None, f'{prefix}：请选择采集动作模版'
+    template = _dict_label(skill_id, labels, DICT_TYPE_SKILL)
+    if not template:
+        return None, f'{prefix}：采集动作模版无效'
+
+    has_a = '{A}' in template
+    has_b = '{B}' in template
+    objecta_id = _int(raw.get('objecta'))
+    objectb_id = _int(raw.get('objectb'))
+    if has_a and not objecta_id:
+        return None, f'{prefix}：该模版含 {{A}}，请选择操作物体'
+    if has_b and not objectb_id:
+        return None, f'{prefix}：该模版含 {{B}}，请选择操作目标'
+    if has_a and not _dict_label(objecta_id, labels, DICT_TYPE_OBJECT_A):
+        return None, f'{prefix}：操作物体无效'
+    if has_b and not _dict_label(objectb_id, labels, DICT_TYPE_OBJECT_B):
+        return None, f'{prefix}：操作目标无效'
+    if not has_a:
+        objecta_id = None
+    if not has_b:
+        objectb_id = None
+
+    objecta_label = _dict_label(objecta_id, labels, DICT_TYPE_OBJECT_A)
+    objectb_label = _dict_label(objectb_id, labels, DICT_TYPE_OBJECT_B)
+    auto_desc = _fill_template(template, objecta_label, objectb_label)
+    descriptions = str(raw.get('descriptions', '') or '').strip() or auto_desc
+    return {
+        'skill': skill_id,
+        'objecta': objecta_id,
+        'objectb': objectb_id,
+        'descriptions': descriptions,
+    }, None
+
+
 def _resolve_children(params):
-    """校验并解析从表数据，返回 (members, demands, 错误信息)。"""
+    """校验并解析从表数据，返回 (members, demands, task_actions, 错误信息)。"""
     raw_members = params.get('members') or []
     raw_demands = params.get('demands') or []
-    if isinstance(raw_members, str):
-        try:
-            raw_members = json.loads(raw_members)
-        except Exception:
-            return None, None, '项目成员格式错误'
-    if isinstance(raw_demands, str):
-        try:
-            raw_demands = json.loads(raw_demands)
-        except Exception:
-            return None, None, '项目采集需求格式错误'
-    if not isinstance(raw_members, list) or not isinstance(raw_demands, list):
-        return None, None, '项目成员/项目采集需求必须是数组'
+    raw_actions = params.get('taskActions') or []
+    for key, value in (('项目成员', raw_members), ('项目采集需求', raw_demands), ('项目任务动作', raw_actions)):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except Exception:
+                return None, None, None, f'{key}格式错误'
+            if key == '项目成员':
+                raw_members = value
+            elif key == '项目采集需求':
+                raw_demands = value
+            else:
+                raw_actions = value
+    if not isinstance(raw_members, list) or not isinstance(raw_demands, list) or not isinstance(raw_actions, list):
+        return None, None, None, '项目从表数据必须是数组'
     if len(raw_demands) > 1:
-        return None, None, '项目采集需求为一对一引用，只能选择一条'
+        return None, None, None, '项目采集需求为一对一引用，只能选择一条'
 
     members = []
     seen = set()
     for i, m in enumerate(raw_members):
         if not isinstance(m, dict):
-            return None, None, f'第 {i + 1} 位项目成员格式错误'
+            return None, None, None, f'第 {i + 1} 位项目成员格式错误'
         member_id = str(m.get('memberId') or '').strip()
         if not member_id:
-            return None, None, f'第 {i + 1} 位项目成员缺少 userId'
+            return None, None, None, f'第 {i + 1} 位项目成员缺少 userId'
         if member_id in seen:
             continue
         seen.add(member_id)
@@ -230,7 +319,7 @@ def _resolve_children(params):
     demands = []
     for i, d in enumerate(raw_demands):
         if not isinstance(d, dict):
-            return None, None, f'第 {i + 1} 条项目采集需求格式错误'
+            return None, None, None, f'第 {i + 1} 条项目采集需求格式错误'
         payload = {}
         for api_key, orm_key in DEMAND_TEXT_FIELDS.items():
             val = d.get(api_key)
@@ -242,29 +331,37 @@ def _resolve_children(params):
             else:
                 val = _int(raw)
                 if val is None:
-                    return None, None, f'第 {i + 1} 条项目采集需求：{api_key} 必须是整数'
+                    return None, None, None, f'第 {i + 1} 条项目采集需求：{api_key} 必须是整数'
                 payload[orm_key] = val
         if payload['task_type'] is not None and payload['task_type'] not in task_types:
-            return None, None, f'第 {i + 1} 条项目采集需求：任务类型无效'
+            return None, None, None, f'第 {i + 1} 条项目采集需求：任务类型无效'
         raw_bg = d.get('background')
         if raw_bg is None or raw_bg == '':
             payload['background'] = None
         else:
             if isinstance(raw_bg, bool):
-                return None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
+                return None, None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
             try:
                 bg = float(raw_bg)
             except (TypeError, ValueError):
-                return None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
+                return None, None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
             if not math.isfinite(bg):
-                return None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
+                return None, None, None, f'第 {i + 1} 条项目采集需求：遮挡比例 必须是数字'
             payload['background'] = bg
         exp_date = _parse_date(d.get('expectedDate'))
         if exp_date is False:
-            return None, None, f'第 {i + 1} 条项目采集需求：期望完成时间格式错误，应为 YYYY-MM-DD'
+            return None, None, None, f'第 {i + 1} 条项目采集需求：期望完成时间格式错误，应为 YYYY-MM-DD'
         payload['expected_date'] = exp_date
         demands.append(payload)
-    return members, demands, None
+
+    action_labels = _action_label_map() if raw_actions else {}
+    task_actions = []
+    for i, a in enumerate(raw_actions):
+        payload, err = _resolve_task_action(a, i, action_labels)
+        if err:
+            return None, None, None, err
+        task_actions.append(payload)
+    return members, demands, task_actions, None
 
 
 @bp.route('/list', methods=['GET', 'POST'])
@@ -293,7 +390,7 @@ def list_items():
 @bp.route('/get', methods=['GET', 'POST'])
 @parse_params
 def get_item():
-    """按项目 GUID / autoId 获取主表及两张从表详情。"""
+    """按项目 GUID / autoId 获取主表及所有从表详情。"""
     try:
         item_id = str(request.params.get('id', '') or '').strip()
         if not item_id:
@@ -301,11 +398,7 @@ def get_item():
         item = _resolve_record(item_id)
         if not item:
             return {'code': 1, 'data': None, 'message': '项目不存在'}
-        task_types = _task_type_map()
-        data = project_to_dict(item)
-        data['members'] = [member_to_dict(m) for m in repo.get_members(item.xiangmuliebiaoId)]
-        data['demands'] = [demand_to_dict(d, task_types) for d in repo.get_demands(item.xiangmuliebiaoId)]
-        return {'code': 0, 'data': data, 'message': ''}
+        return {'code': 0, 'data': item_to_detail(item), 'message': ''}
     except Exception as e:
         return {'code': 1, 'data': None, 'message': str(e)}
 
@@ -317,14 +410,15 @@ def add_item():
         payload, err = _resolve_main_payload(request.params)
         if err:
             return {'code': 1, 'data': None, 'message': err}
-        members, demands, err = _resolve_children(request.params)
+        members, demands, task_actions, err = _resolve_children(request.params)
         if err:
             return {'code': 1, 'data': None, 'message': err}
         user_id = str(request.params.get('userId', '') or '').strip()
         dep_id = str(request.params.get('departmentId', '') or '').strip()
         item = Xiangmuliebiao(**payload)
         repo.insert_main(item, user_id=user_id, dep_id=dep_id)
-        repo.replace_children(item.xiangmuliebiaoId, members, demands, user_id=user_id, dep_id=dep_id)
+        repo.replace_children(item.xiangmuliebiaoId, members, demands, task_actions,
+                              user_id=user_id, dep_id=dep_id)
         return {'code': 0, 'data': item_to_detail(item), 'message': ''}
     except Exception as e:
         db_rollback()
@@ -333,9 +427,11 @@ def add_item():
 
 def item_to_detail(item):
     task_types = _task_type_map()
+    action_labels = _action_label_map()
     data = project_to_dict(item)
     data['members'] = [member_to_dict(m) for m in repo.get_members(item.xiangmuliebiaoId)]
     data['demands'] = [demand_to_dict(d, task_types) for d in repo.get_demands(item.xiangmuliebiaoId)]
+    data['taskActions'] = [task_action_to_dict(a, action_labels) for a in repo.get_task_actions(item.xiangmuliebiaoId)]
     return data
 
 
@@ -357,13 +453,14 @@ def update_item():
         payload, err = _resolve_main_payload(request.params)
         if err:
             return {'code': 1, 'data': None, 'message': err}
-        members, demands, err = _resolve_children(request.params)
+        members, demands, task_actions, err = _resolve_children(request.params)
         if err:
             return {'code': 1, 'data': None, 'message': err}
         user_id = str(request.params.get('userId', '') or '').strip()
         dep_id = str(request.params.get('departmentId', '') or '').strip()
         repo.update_main(item, payload, user_id=user_id)
-        repo.replace_children(item.xiangmuliebiaoId, members, demands, user_id=user_id, dep_id=dep_id)
+        repo.replace_children(item.xiangmuliebiaoId, members, demands, task_actions,
+                              user_id=user_id, dep_id=dep_id)
         return {'code': 0, 'data': item_to_detail(item), 'message': ''}
     except Exception as e:
         db_rollback()

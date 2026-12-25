@@ -86,3 +86,30 @@ class Xiangmucaijixuqiu(Base):
     collector_count: Mapped[int] = mapped_column(Integer, name="c_caijiyuanshuliang", nullable=True)
     lighting: Mapped[str] = mapped_column(String(200), name="c_guangzhaofanwei", nullable=True)
     background: Mapped[Decimal] = mapped_column(Numeric(18, 6), name="c_zhedangbili", nullable=True)
+
+
+class Xiangmurenwudongzuo(Base):
+    """项目任务动作从表 t_xiangmurenwudongzuo（entityCode 1043，业务 ID 前缀 0001043）。
+
+    字段由任务动作表 t_renwudongzuonew 复制而来，逻辑一致：
+      parent_id   -> mdXiangmuliebiaoId  主从关联 Id（主表 xiangmuliebiaoId）
+      skill       -> c_skill           采集动作模版（字典「采集动作」c_paixuhao）
+      objecta     -> c_objecta         操作物体（字典「操作物体」c_paixuhao，对应 {A}）
+      objectb     -> c_objectb         操作目标（字典「操作目标」c_paixuhao，对应 {B}）
+      descriptions-> c_descriptions    操作描述（模板占位符补全 + 用户补充）
+    """
+    __tablename__ = 't_xiangmurenwudongzuo'
+
+    id: Mapped[int] = mapped_column(name="autoId", primary_key=True, autoincrement=True)
+    xiangmurenwudongzuoId: Mapped[str] = mapped_column(String(40), name="xiangmurenwudongzuoId")
+    createdOn: Mapped[datetime] = mapped_column(DateTime, name="createdOn")
+    createdBy: Mapped[str] = mapped_column(String(40), name="createdBy")
+    modifiedOn: Mapped[datetime] = mapped_column(DateTime, name="modifiedOn", nullable=True)
+    modifiedBy: Mapped[str] = mapped_column(String(40), name="modifiedBy", nullable=True)
+    is_deleted: Mapped[int] = mapped_column(SmallInteger, name="isDeleted", default=0)
+
+    parent_id: Mapped[str] = mapped_column(String(40), name="mdXiangmuliebiaoId", nullable=True)
+    skill: Mapped[int] = mapped_column(Integer, name="c_skill", nullable=True)
+    objecta: Mapped[int] = mapped_column(Integer, name="c_objecta", nullable=True)
+    objectb: Mapped[int] = mapped_column(Integer, name="c_objectb", nullable=True)
+    descriptions: Mapped[str] = mapped_column(String(200), name="c_descriptions", nullable=True)

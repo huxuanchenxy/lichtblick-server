@@ -10,12 +10,13 @@ from datetime import datetime
 from sqlalchemy import text
 
 from app.extensions import db
-from app.models import Xiangmuliebiao, Xiangmuchengyuan, Xiangmucaijixuqiu
+from app.models import Xiangmuliebiao, Xiangmuchengyuan, Xiangmucaijixuqiu, Xiangmurenwudongzuo
 
 # 明道云实体编号（t_meta_entity.entityCode）与业务 ID 前缀
 ENTITY_PREFIX = '0001006'
 MEMBER_PREFIX = '0001030'
 DEMAND_PREFIX = '0001042'
+TASK_ACTION_PREFIX = '0001043'
 DEFAULT_USER_ID = '0000021-00000000000000000000000000000001'
 DEFAULT_DEPARTMENT_ID = '0000022-00000000000000000000000000000001'
 
@@ -35,7 +36,7 @@ def _fill_system_fields(target, user_id=None, dep_id=None, with_owner=False):
 
 
 class ProjectRepo:
-    """t_xiangmuliebiao 项目列表及从表 t_xiangmuchengyuan / t_xiangmucaijixuqiu 数据访问层。"""
+    """t_xiangmuliebiao 项目列表及从表成员/采集需求/任务动作数据访问层。"""
 
     def get_projects_by_dept(self, owner_department):
         """按部门 id 查询未删除的项目列表，返回 [{xiangmuliebiaoId, c_xiangmumingcheng}, ...]。
@@ -113,11 +114,19 @@ class ProjectRepo:
             .all()
         )
 
-    def replace_children(self, parent_id, members, demands, user_id=None, dep_id=None):
+    def get_task_actions(self, parent_id):
+        return (
+            db.session.query(Xiangmurenwudongzuo)
+            .filter(Xiangmurenwudongzuo.parent_id == parent_id, Xiangmurenwudongzuo.is_deleted == 0)
+            .order_by(Xiangmurenwudongzuo.id.asc())
+            .all()
+        )
+
+    def replace_children(self, parent_id, members, demands, task_actions=None, user_id=None, dep_id=None):
         """单事务内逻辑删除旧从表并写入新从表。"""
         now = datetime.now()
         uid = user_id or DEFAULT_USER_ID
-        for model in (Xiangmuchengyuan, Xiangmucaijixuqiu):
+        for model in (Xiangmuchengyuan, Xiangmucaijixuqiu, Xiangmurenwudongzuo):
             (
                 db.session.query(model)
                 .filter(model.parent_id == parent_id, model.is_deleted == 0)
@@ -137,10 +146,15 @@ class ProjectRepo:
             entity.xiangmucaijixuqiuId = f"{DEMAND_PREFIX}-{uuid.uuid4().hex}"
             _fill_system_fields(entity, user_id, dep_id)
             db.session.add(entity)
+        for a in task_actions or []:
+            entity = Xiangmurenwudongzuo(parent_id=parent_id, **a)
+            entity.xiangmurenwudongzuoId = f"{TASK_ACTION_PREFIX}-{uuid.uuid4().hex}"
+            _fill_system_fields(entity, user_id, dep_id)
+            db.session.add(entity)
         db.session.commit()
 
     def delete(self, item, user_id=None):
-        """逻辑删除主表及两张从表（单事务）。"""
+        """逻辑删除主表及所有从表（单事务）。"""
         now = datetime.now()
         uid = user_id or DEFAULT_USER_ID
         parent_id = item.xiangmuliebiaoId
@@ -148,7 +162,7 @@ class ProjectRepo:
         item.is_deleted = 1
         item.modifiedBy = uid
         item.modifiedOn = now
-        for model in (Xiangmuchengyuan, Xiangmucaijixuqiu):
+        for model in (Xiangmuchengyuan, Xiangmucaijixuqiu, Xiangmurenwudongzuo):
             (
                 db.session.query(model)
                 .filter(model.parent_id == parent_id, model.is_deleted == 0)
