@@ -36,7 +36,6 @@ class JobType:
     NORMALIZE = "normalize"  # 非 mcap 转 mcap
     INFO = "info"            # 读取 mcap 元信息（时长/大小/话题）
     QUALITY = "quality"      # mcap 质检
-    CONVERT = "convert"      # mcap 转 LeRobot / HDF5
-    MERGE = "merge"          # 多数据集合并
+    BATCH = "batch"          # 导出：一次提交（1 个或 N 个数据）一条任务，内部转换 + 合并
 
 FILE_TYPE_MCAP = "mcap"

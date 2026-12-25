@@ -14,12 +14,11 @@ from app.views import register_pcanno_static
 from app.views import bp_lowcode
 from app.schedule.job_scheduler import start_schedule
 from app.services.jobs import JobRegistry
-from app.views import bp_dict 
+from app.views import bp_dict
 from app.views import bp_robot
 from app.views import bp_taskaction
 from app.views import bp_collectdemand
 from app.views import bp_project
-from app.schedule.convert_task import start_schedule 
 
 def setup_logging():
     """配置日志：同时输出到文件和终端"""
@@ -94,8 +93,7 @@ def create_app(initdb=False):
     # 每种任务同时运行的上限；config.ini [TASK] 里的同名项可覆盖，
     # 没写就用 Job 类自己的 max_running（见 app/services/jobs/*.py）
     max_running = {
-        "convert": 3,     # LeRobot 转换吃内存，按机器内存调
-        "merge": 1,       # 合并要读全部输入，保持串行
+        "batch": 3,       # 一次导出多个数据时在一条任务里连续转换，吃内存
         "normalize": 2,
     }
     # [TASK] 下除 period 外的项都当作某类任务的并发上限；

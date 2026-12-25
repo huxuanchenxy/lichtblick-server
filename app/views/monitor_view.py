@@ -146,18 +146,36 @@ def getExports():
 
 @bp.route('/joblogs', methods=['GET'])
 def getJobLogs():
-    """查询某个任务的执行日志（任务跑完时调度器写到 t_rizhi，关联 id 是所在文件的 datalistId）。
+    """查询某个任务的执行日志（任务跑完时调度器写到 t_rizhi）。
 
-    query: ?datalistId=0001003-xxx（或 taskId=同一个值）
-    返回 data = 日志文本
+    query 优先级：
+      ?jobId=0001018-xxx     按任务精确取（前端每行导出记录点「日志」用这个，
+                             不会和同一数据下的其它任务串台，如 convert 和 merge）
+      ?datalistId=0001003-xxx 按数据取最近一条（老行为，保留兼容）
+
+    返回 data = 日志文本；按 jobId 查不到时 data 为 null、message 说明原因。
     """
     data = None
     code = 1
     message = ""
     try:
+        job_id = request.args.get('jobId')
+        if job_id:
+            row = repo_other.get_log_by_job_id(job_id)
+            if row:
+                data = row[0]
+                code = 0
+            else:
+                message = f"任务 {job_id} 暂无日志（可能还没跑完，或日志表未加 c_jobId 列）"
+            return {
+                "code": code,
+                "data": data,
+                "message": message
+            }
+
         task_id = request.args.get('datalistId') or request.args.get('taskId')
         if not task_id:
-            raise ValueError("datalistId 不能为空")
+            raise ValueError("jobId 或 datalistId 不能为空")
         row = repo_other.get_LogById(task_id)
         data = row[0] if row else None
         code = 0

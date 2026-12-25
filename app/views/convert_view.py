@@ -5,8 +5,7 @@ import os, datetime
 from flask import request, stream_with_context, Response
 from flask import Blueprint
 from flask import current_app
-from app.constants import TaskType, JobStatus, JobType
-from app.repos.job_repo import JobRepo
+from app.constants import TaskType
 from app.schedule.job_scheduler import tick_async
 import zipfile
 import tempfile
@@ -40,7 +39,7 @@ def start_convert_task():
 
 @bp.route('/start_merge', methods=['GET'])
 def start_merge_task():
-    """立即触发一轮统一任务调度（合并已并入 t_shujujob / MergeJob）。"""
+    """立即触发一轮统一任务调度（所有任务都在 t_shujujob 里排队）。"""
     code = 1
     message = ""
     try:
@@ -72,89 +71,9 @@ def start_quality_task():
         "message": message
     }
 
-def _source_of(datalist_id) -> dict:
-    """把 datalistId 解析成合并输入：取该数据已成功的 LeRobot 产物。
-
-    合并吃的是 convert 产出的 tar.gz，所以只认 status=3 且 jobKind=lerobot
-    的 convert 任务；找不到就提示用户先转换。
-    同一条数据可能导出过多版（重新导出会复用同一 jobId、改成功的产物），
-    这里取**最新一次成功**的产物；返回里带 convertJobId + convertedOn，
-    供导出页判断「这条合并用的是不是新产物」（旧产物合并出来的结果可能过期）。
-    """
-    from app.constants import JobStatus, JobType
-    from app.repos import DataListRepo, JobRepo
-
-    best = None
-    latest_on = None
-    for job in JobRepo().list_by_datalist(datalist_id):
-        if (job.get("jobType") == JobType.CONVERT
-                and job.get("jobKind") == "lerobot"
-                and int(job.get("status") or 0) == int(JobStatus.SUCCESS)
-                and job.get("artifact")):
-            # 重新导出复用原 jobId、只改 modifiedOn，所以「最新」按完成时间比，
-            # 不能靠遍历顺序（list_by_datalist 按 createdOn 排）。
-            done_on = str(job.get("modifiedOn") or "")
-            if best is None or done_on >= str(latest_on or ""):
-                best, latest_on = job, done_on
-    if not best:
-        raise ValueError(f"数据 {datalist_id} 还没有可用的 LeRobot 转换结果，请先转换")
-
-    filename = (best.get("jobParams") or {}).get("filename")
-    if not filename:
-        # 老任务可能没存 filename，查一下 t_datalist 兜底（失败不影响合并）
-        try:
-            filename = DataListRepo().get_by_id(datalist_id).get("c_wenjianmingcheng")
-        except Exception:
-            filename = None
-    return {"datalistId": datalist_id,
-            "filename": filename,
-            "bucket": best.get("bucket"),
-            "objectKey": best["artifact"]["objectKey"],
-            "convertJobId": best.get("jobId"),
-            "convertedOn": best.get("modifiedOn")}
-
-
-@bp.route('/merge', methods=['POST'])
-def dispatch_merge_task():
-    """前端点按钮合并：把多个已转换好的 LeRobot 数据集合成一个。
-
-    body: {"datalistIds": ["0001003-xxx", "0001003-yyy"]}  至少两个
-    返回 data = {"jobId","jobType","jobKind","created"}，进度用 GET /other/jobs 查。
-    去重维度含各源产物 objectKey：同一组、同一版产物重复点幂等（created=false）；
-    某个源重新导出过（产物变了）再点会得到新记录，旧合并记录仍保留。
-    """
-    data = None
-    code = 1
-    message = ""
-    try:
-        payload = request.get_json(silent=True) or {}
-        datalist_ids = payload.get("datalistIds") or []
-        if not isinstance(datalist_ids, list):
-            raise ValueError("datalistIds 必须是数组")
-        # 去重但保持顺序，避免同一数据合并两次
-        seen = set()
-        ids = [i for i in datalist_ids if i and not (i in seen or seen.add(i))]
-        if len(ids) < 2:
-            raise ValueError("合并至少需要两个数据")
-
-        from app.services.dispatcher import Dispatcher
-
-        sources = [_source_of(i) for i in ids]
-        data = Dispatcher().dispatch_merge(sources=sources, commit=True)
-        code = 0
-        tick_async(current_app._get_current_object())
-    except Exception as e:
-        message = str(e)
-        logging.info(message)
-    return {
-        "code": code,
-        "data": data,
-        "message": message
-    }
-
 
 def _convert_item(datalist_id) -> dict:
-    """把一个 datalistId 解析成 convert 的输入参数。"""
+    """把一个 datalistId 解析成导出（batch）的输入参数。"""
     from app.repos import DataListRepo
 
     bucket, object_key, filename, row = \
@@ -173,23 +92,20 @@ def _convert_item(datalist_id) -> dict:
 
 @bp.route('/convert', methods=['POST'])
 def dispatch_convert_task():
-    """前端点按钮导出：为一个或多个数据创建 convert 任务（LeRobot 或 HDF5）。
+    """前端点按钮导出：为一个或多个数据创建 batch 任务（LeRobot 或 HDF5）。
 
     body: {"datalistId": "0001003-xxx", "taskType": 2}                   单个
           {"datalistIds": ["0001003-xxx", "0001003-yyy"], "taskType": 2} 多个
           taskType: 2=LeRobot，3=HDF5；不传默认 2。
-          reexport: true  已导出过的数据重新导出（见下）
 
-    传多个时这些 convert 打同一个 batchId，全部成功后由调度器自动建 merge。
-    返回 data：
-      单个 -> {"jobId","jobType","jobKind","dependsOn","reexported": bool}
-      多个 -> {"batchId", "jobs": [...], "merge": "全部成功后会在这组里自动触发"}
-      exported=true -> 该数据已有成功的导出，不建新任务：
-                     {"exported": true, "jobId","jobType","taskType","artifact":{...}}
-    同一个数据的同种导出幂等，重复提交复用原任务。
-    导出页的复用/重新导出：
-      - 已有成功产物时默认不重复转换，直接返回 exported=true + 现签链接；
-      - reexport=true 则把原任务改回待处理重跑（jobId 不变，仍幂等）。
+    每次导出都是新建一条任务（jobId 里带本次批次号），不复用上一条、也不再
+    判断「这个数据有没有导出过」。已经跑完的旧任务和产物原样保留（在记录里
+    按时间排在新记录后面）；还没跑完的旧任务会被标记删除，避免同一数据两个
+    任务并行抢同一个产物。
+
+    传一个或多个都建同一种任务（jobType=batch）：多个数据时内部逐个转换再合并，
+    最终产物只有一份；不再为每个数据各建一条 convert、也不另建 merge。
+    返回 data：{"batchId","jobId","jobType","jobKind","dependsOn","itemCount"}
     进度用 GET /other/jobs 或 GET /other/exports 查。
     """
     data = None
@@ -209,47 +125,13 @@ def dispatch_convert_task():
             raise ValueError("datalistId 不能为空")
         task_type = int(payload.get("taskType") or TaskType.LEROBOT)
 
-        repo_job = JobRepo()
-        reexport = bool(payload.get("reexport"))
-        if len(ids) == 1:
-            done = repo_job.current_export(ids[0], task_type)
-            display = "、".join(done.get("sourceNames") or []) if done else ids[0]
-            if done and int(done.get("status") or 0) == int(JobStatus.SUCCESS) and not reexport:
-                data = {
-                    "exported": True,
-                    "jobId": done["jobId"],
-                    "jobType": done["jobType"],
-                    "jobKind": done.get("jobKind"),
-                    "taskType": done.get("taskType") or task_type,
-                    "artifact": done.get("artifact"),
-                }
-                logging.info(f"数据 {display} 已有成功的导出，直接复用：{done['jobId']}")
-                return {"code": 0, "data": data, "message": ""}
-            job_id = repo_job.reset_for_reexport(ids[0], JobType.CONVERT, task_type)
-            if reexport and job_id:
-                data = {"jobId": job_id, "jobType": JobType.CONVERT,
-                        "jobKind": {int(TaskType.LEROBOT): "lerobot",
-                                    int(TaskType.HDF5): "hdf5"}[task_type],
-                        "dependsOn": None, "reexported": True}
-                logging.info(f"数据 {display} 重新导出，任务改回待处理：{job_id}")
-                tick_async(current_app._get_current_object())
-                return {"code": 0, "data": data, "message": ""}
-
         from app.services.dispatcher import Dispatcher
 
         dispatcher = Dispatcher()
         items = [_convert_item(i) for i in ids]
-        if len(items) == 1:
-            data = dispatcher.dispatch_convert(
-                datalist_id=items[0]["datalistId"],
-                base_params=items[0],
-                task_type=task_type,
-                commit=True,
-            )
-        else:
-            result = dispatcher.dispatch_convert_batch(items, task_type=task_type, commit=True)
-            result["merge"] = "这一组 convert 全部成功后会自动触发合并"
-            data = result
+        # 单个也走同一条路径：t_shujujob 里永远只有这一条 batch，记录形态不随数量变化
+        data = dispatcher.dispatch_convert_batch(items, task_type=task_type, commit=True)
+        data["itemCount"] = len(items)
         code = 0
         tick_async(current_app._get_current_object())
     except Exception as e:

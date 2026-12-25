@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""mcap → LeRobot / HDF5 转换 Job（自带完整调用链）。
+"""mcap → LeRobot / HDF5 转换（自带完整调用链），由 BatchJob 调用。
 
-  ConvertJob.run
-    -> convert
+  BatchJob.run
+    -> convert                一个数据转一份数据集目录
          -> _load_marks       读标注（episode 时间段）
          -> _load_robot_config 读机器人 topic 配置
          -> to_mcap           .bag 先转 .mcap（同 normalize_job）
@@ -14,6 +14,8 @@
          -> LerobotSaver / Hdf5Saver  落成数据集目录
          -> _upload_tarball           打 tar.gz 传回 MinIO；下载链接由 /other/jobs 现签
 
+本文件只有「转换」这一件事，没有 Job 类：导出的唯一入口是 BatchJob，
+单个数据导出也是一条 batch 任务（见 batch_job.py）。
 只做业务：不写 t_shujujob 状态、不写 t_rizhi、不写老的 t_zhuanhuanliebiao。
 """
 import logging
@@ -27,15 +29,15 @@ from mcap.reader import make_reader
 from mcap_ros1.decoder import DecoderFactory as ROS1DecoderFactory
 from mcap_ros2.decoder import DecoderFactory as ROS2DecoderFactory
 
-from app.constants import JobType, TaskType, TopicType
+from app.constants import TaskType, TopicType
 from app.converter.Hdf5_saver import Hdf5Saver
 from app.converter.Lerobot_saver import LerobotSaver
 from app.converter.time_aligner import TimeAligner
 from app.repos import AnnonationRepoNew, DictRepo, OtherRepo, RobotRepo
-from app.services.jobs.base import FatalError, Job, SoftError
+from app.services.jobs.base import FatalError, SoftError
 from app.services.jobs.normalize_job import _download, _upload_tarball, to_mcap
 from app.services.jobs.robot_config import build_topics, classify_by_name, topic_key
-from app.utils.dataset_label import dataset_desc
+from app.utils.dataset_label import dataset_desc, dataset_label as _dataset_label
 
 repoAnno = AnnonationRepoNew()
 repoOther = OtherRepo()
@@ -63,6 +65,15 @@ def _load_marks(fileid) -> List[dict]:
 def _load_task_desc(fileid) -> str:
     task = repoOther.get_task_of_episode(fileid)
     return task[-1] if task else ""
+
+
+def _load_marks_list(fileids) -> List[list]:
+    """一次导出多个数据时，每个数据自己的标注段。
+
+    不能把所有数据的标注段并成一条：它们的时间是各自文件里的时钟，
+    取并集后会被当成同一份数据的时间段，召回的帧数对不上。
+    """
+    return [_load_marks(fid) for fid in (fileids or [])]
 
 
 def _default_robot_config() -> dict:
@@ -517,22 +528,44 @@ def _job_label(fileid, filename, object_key="") -> str:
 
 
 # ================================================================ 转换纯函数
+def _batch_output_dir(mcap_path: Path, datalist_id: str, filename: str = "") -> Path:
+    """一次导出多个数据时，每个数据转出来的目录名。
+
+    合并器日志里打印的是 path.name，目录名必须带上数据标识（上传名称@短id），
+    否则「合并失败」只能看到 dataset / dataset(1)，分不清是哪个数据。
+    """
+    name = _dataset_label({"datalistId": datalist_id, "filename": filename,
+                           "objectKey": ""})
+    name = "".join("_" if c in '\\/:*?"<>|' else c for c in name).strip(" .")
+    name = name or "dataset"
+    short = str(datalist_id or "")[-8:]
+    return mcap_path.parent / f"{name}@{short}" if short else mcap_path.parent / name
+
+
 def convert(bucket_name, object_name, deviceid, fileid, tasktype, log,
-            filename=None) -> dict:
-    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey"}。
+            filename=None, marks=None, task_desc=None, upload=True) -> dict:
+    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey", "outputDir"}。
 
     导出的 topic 完全由机器人配置决定（配置里的 topics）；机器人没配或数据没挂机器人时，
     退回按 topic 名识别，与改造前一致。
+
+    marks / task_desc 由调用方传入（一次导出多个数据时按数据分别准备），
+    不传则按 fileid 现查，与原来单条导出的行为一致。
+    upload=False 时不打包上传，只返回本地目录（outputDir）：
+    一次导出多个数据时，中间那份没人下载，等全部转完直接合并，不浪费对象存储。
     """
     label = _job_label(fileid, filename, object_name)
     log.info(f"[{label}] 开始转换：{bucket_name}/{object_name}。机器人设备：{deviceid}")
     local = _download(bucket_name, object_name)
-    marks = _load_marks(fileid)
+    if marks is None:
+        marks = _load_marks(fileid)
+    if task_desc is None:
+        task_desc = _load_task_desc(fileid)
 
     robot = _load_robot_config(deviceid)
     topics, errors = build_topics(robot) if robot else ({}, [])
     config = _default_robot_config()
-    config["task_info"] = {"task": _load_task_desc(fileid), "marks": marks}
+    config["task_info"] = {"task": task_desc, "marks": marks}
     if robot:
         config["robot_type"] = robot.get("name") or config["robot_type"]
         config["sampling_freq"] = robot.get("sampleFreq") or config["sampling_freq"]
@@ -562,7 +595,8 @@ def convert(bucket_name, object_name, deviceid, fileid, tasktype, log,
     mdp = McapDataProcess(str(mcap_path), config, marks, log, label=label, topics=topics)
     data_processed = mdp.process()
     config["feature"] = mdp.topic_feature
-    output_dir = mcap_path.parent / mcap_path.stem
+    output_dir = (mcap_path.parent / mcap_path.stem if upload
+                  else _batch_output_dir(mcap_path, fileid, filename))
 
     if tasktype == TaskType.LEROBOT:
         LerobotSaver(data_processed, output_dir, config).save()
@@ -573,52 +607,12 @@ def convert(bucket_name, object_name, deviceid, fileid, tasktype, log,
     else:
         raise FatalError(f"不支持的任务类型: {tasktype}（数据 {label}）")
 
+    if not upload:
+        log.info(f"[{label}] 已生成数据集（未上传）：{output_dir}")
+        return {"objectKey": None, "outputDir": str(output_dir)}
+
     log.info(f"[{label}] 开始打包上传：{output_dir}")
     result = _upload_tarball(bucket_name, object_name, output_dir, subname)
+    result["outputDir"] = str(output_dir)
     log.info(f"[{label}] 已上传数据集：{bucket_name}/{result['objectKey']}")
     return result
-
-
-# ================================================================ Job
-class ConvertJob(Job):
-    """mcap -> LeRobot/HDF5，产物 tar.gz 上传，返回 {"objectKey", "position"}。"""
-    job_type = JobType.CONVERT
-    max_running = 3
-    lease_seconds = 3600 * 6
-
-    def run(self, job, log):
-        params = job.get("jobParams") or {}
-        bucket = params.get("bucket")
-        # normalize 成功后会把 mcapObjectKey 回填进来
-        object_key = params.get("mcapObjectKey") or params.get("objectKey")
-        fileid = job.get("mdDatalistId")
-        filename = params.get("filename")
-        label = _job_label(fileid, filename)
-        if not bucket or not object_key:
-            raise FatalError(f"任务参数缺少 bucket / objectKey（数据 {label}）")
-
-        task_type = int(params.get("taskType") or int(TaskType.LEROBOT))
-        try:
-            result = convert(
-                bucket_name=bucket,
-                object_name=object_key,
-                deviceid=params.get("deviceId"),
-                fileid=fileid,
-                tasktype=task_type,
-                log=log,
-                filename=filename,
-            )
-        except FileNotFoundError as e:
-            raise SoftError(f"源文件不存在（数据 {label}）：{bucket}/{object_key}") from e
-        except (SoftError, FatalError):
-            raise
-        except ValueError as e:
-            raise FatalError(f"转换失败（数据 {label}）：{e}") from e
-        except Exception as e:
-            # 未预期异常保持原来的「可重试」语义（磁盘/网络抖动等），
-            # 但补上数据标识和异常类型，避免只看到一个裸异常字符串。
-            raise SoftError(f"转换异常（数据 {label}，{bucket}/{object_key}）："
-                            f"{type(e).__name__}: {e}") from e
-
-        log.info(f"[{label}] 转换完成：{bucket}/{result['objectKey']}")
-        return result

@@ -8,6 +8,7 @@
 """
 import hashlib
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
@@ -18,18 +19,20 @@ from app.constants import JobStatus, JobType, TaskType
 from app.extensions import db
 from app.models import DataJob
 
+logger = logging.getLogger(__name__)
+
 
 def new_job_id() -> str:
     return f"0001018-{uuid.uuid4().hex}"
 
 
 def make_job_id(*parts) -> str:
-    """按「内容维度」生成确定性 jobId：同样的输入永远得到同一个 id。
+    """按「内容维度 + 批次」生成 jobId：同样的输入+同一批次永远得到同一个 id。
 
-    去重就靠这个 id（uk_jobId 唯一键），不再需要 uk_dedupe：
-      normalize / info -> (datalistId)
-      convert          -> (datalistId, kind, revision)，kind=lerobot/hdf5
-    标注版本以后有了，作为 revision 参与，旧的 job 自然保留成不同行。
+    parts 里必须带上批次号/时间戳，否则同一数据每次导出会算出同一个 id。
+    去重仍然靠这个 id（uk_jobId 唯一键），不需要 uk_dedupe：
+      normalize / info -> (datalistId, batchId)
+      convert          -> (datalistId, kind, batchId)
     """
     raw = "|".join(str(p) for p in parts)
     return "0001018-" + hashlib.md5(raw.encode("utf-8")).hexdigest()
@@ -45,6 +48,16 @@ def _as_dict(row) -> dict:
         except Exception:
             data["jobParams"] = {}
     return data
+
+
+def _load_params(value) -> dict:
+    """jobParams（MySQL 驱动可能已解析成 dict，也可能给 str/bytes）-> dict。"""
+    if isinstance(value, (str, bytes)):
+        try:
+            return json.loads(value) or {}
+        except Exception:
+            return {}
+    return value or {}
 
 
 def _fmt_time(value) -> Optional[str]:
@@ -71,23 +84,27 @@ class JobRepo:
         job_kind: str = "",
         dedupe_key: Optional[tuple] = None,
         commit: bool = False,
+        supersede: bool = True,
     ) -> str:
-        """追加一条待处理任务，返回 jobId。
+        """新建一条待处理任务，返回 jobId。
 
-        去重靠 jobId 本身（uk_jobId）：jobId 由 dedupe_key 里的维度算 md5，
-        同样的维度永远得到同一个 id，已存在时直接返回原 id，不重复创建。
-          dedupe_key 不传时按 (datalistId, jobType, jobKind) 算；
-          convert 要带 taskType，传 (datalistId, "convert", kind, revision)。
-        job_kind 只用于区分同类任务的变体（convert 的 lerobot/hdf5），
-        调度器不关心它，仍按 jobType 认领。
+        每次导出都是一次新建，不复用旧任务。jobId 由 dedupe_key 算 md5，
+        而 dedupe_key 里必须带本次的批次号（batchId），所以同一个数据每次
+        导出都会得到一个新 id。
+
+        supersede=True 时，会把同一数据、同一类型、同一 jobKind 下还没结束
+        的旧任务标记删除（isDeleted=1）——那些是上一次导出留下、还没跑完的
+        残留，留着只会在导出记录里和新的这条混在一起，还白白占着并发名额。
+        已经跑完的旧任务（成功/失败）一律保留：它对应一份真实产物或一条真实
+        报错，是用户的历史记录。旧产物仍在 MinIO，不会被删。
         """
         if dedupe_key is None:
-            dedupe_key = (md_datalist_id, job_type, job_kind)
+            dedupe_key = (md_datalist_id, job_type, job_kind,
+                          (job_params or {}).get("batchId"))
         job_id = make_job_id(*dedupe_key)
 
-        existing = self.get(job_id)
-        if existing:
-            return job_id
+        if supersede and job_type in (JobType.BATCH, JobType.NORMALIZE, JobType.INFO):
+            self._supersede(md_datalist_id, job_type, job_kind, except_id=job_id)
 
         params = dict(job_params or {})
         if job_kind:
@@ -116,13 +133,41 @@ class JobRepo:
             try:
                 db.session.commit()
             except Exception:
-                # 并发下两个线程可能同时算出同一个 jobId 并都走到插入：
-                # 后到的会撞 uk_jobId。回滚后确认对方已插入，就当幂等处理。
+                # 极小概率：两次导出撞到同一批次号 + 同一数据。回滚后当幂等处理。
                 db.session.rollback()
                 if self.get(job_id):
                     return job_id
                 raise
         return job.jobId
+
+    def _supersede(self, md_datalist_id: str, job_type: str, job_kind: str,
+                   except_id: str) -> int:
+        """把同一数据、同一类型、同一变体下「还没结束」的旧任务标记删除。
+
+        成功的旧任务保留（它对应一份真实产物，可能已经被单独下载过；
+        每次导出都是新记录，会在列表里按时间排在新记录后面，由
+        _source_versions 保证「当前版本」认的是最新那条）。只删待处理/
+        处理中的：它们要么是上一轮没跑完的残留，要么即将跑出一个没人要的产物。
+        """
+        sql = """
+            UPDATE `t_shujujob`
+            SET isDeleted = 1, modifiedOn = NOW()
+            WHERE mdDatalistId = :datalistId AND jobType = :jobType
+              AND isDeleted = 0 AND status IN (:pending, :processing)
+              AND jobId <> :exceptId
+        """
+        base = {"datalistId": md_datalist_id, "jobType": job_type,
+                "pending": int(JobStatus.PENDING),
+                "processing": int(JobStatus.PROCESSING),
+                "exceptId": except_id}
+        if job_kind:
+            sql += " AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.jobKind')) = :jobKind"
+            base["jobKind"] = job_kind
+        res = db.session.execute(text(sql), base)
+        if res.rowcount:
+            logger.info(f"数据 {md_datalist_id} 的旧 {job_type}/{job_kind} "
+                        f"未结束任务已标记删除：{res.rowcount} 条")
+        return res.rowcount or 0
 
     def enqueue_chain(
         self,
@@ -136,6 +181,8 @@ class JobRepo:
 
         steps: [{"jobType": "normalize", "jobKind": "", "params": {...}, "maxRetry": 3}, ...]
         返回 [{"jobId","jobType","jobKind","dependsOn"}]，与传入顺序一致。
+        链上的任务都按本次批次（base_params.batchId）算 jobId，每次上传/导出
+        都是一条全新的链。
         """
         base = dict(base_params or {})
         previous: Optional[str] = None
@@ -176,16 +223,21 @@ class JobRepo:
         # 认领标记用「本次认领的唯一租约到期时间」做等值匹配：
         # worker_id 里带进程+自增序号，leaseUntil 精确到微秒，双重避免误取别人的任务。
         token = f"{worker_id}#{uuid.uuid4().hex[:12]}"
-        sql = text("""
+        # 只认「单条前置任务已成功」：上传链路是 normalize -> info -> quality 的链，
+        # 后一条的 dependsOn 就是前一条。批量导出是单条 batch 任务，没有前置。
+        depends_clause = """
+            AND (
+              dependsOn IS NULL OR EXISTS (
+                SELECT 1 FROM (SELECT jobId, status, isDeleted FROM `t_shujujob`) p
+                WHERE p.jobId = dependsOn AND p.status = :success AND p.isDeleted = 0)
+            )
+        """
+        sql = text(f"""
             UPDATE `t_shujujob` j
             JOIN (
                 SELECT jobId FROM `t_shujujob`
                 WHERE status = :pending AND jobType = :jobType AND isDeleted = 0
-                  AND (dependsOn IS NULL OR EXISTS (
-                        SELECT 1 FROM (SELECT jobId, status, isDeleted FROM `t_shujujob`) p
-                        WHERE p.jobId = dependsOn
-                          AND p.status = :success
-                          AND p.isDeleted = 0))
+                  {depends_clause}
                 ORDER BY createdOn
                 LIMIT :limit
             ) cand ON cand.jobId = j.jobId
@@ -249,7 +301,13 @@ class JobRepo:
         job = self.get(job_id)
         if job is None:
             return None
-        params = dict(job.get("jobParams") or {})
+        # 重读这一行：同一会话里可能还留着旧快照（例如 requeue 刚写进去的新
+        # batchId），用旧快照会把它覆盖回去。
+        fresh = self.get(job_id) or job
+        params = dict(fresh.get("jobParams") or {})
+        # 重跑同一 jobId 时不能把上一次的产物带进去：失败会被误当成有产物，
+        # 批次里也会混进上次的 artifactObjectKey。
+        params.pop("artifactObjectKey", None)
         if result:
             # convert 的产物单独存 artifactObjectKey，不覆盖 objectKey（那是源文件位置，
             # 重跑/重新分派还要用它）
@@ -381,19 +439,16 @@ class JobRepo:
         result = []
         for r in rows:
             item = dict(r)
-            params = item.pop("jobParams", None)
-            try:
-                params = json.loads(params) if isinstance(params, (str, bytes)) else (params or {})
-            except Exception:
-                params = {}
-            # convert 的 lerobot / hdf5 通过 jobKind 区分，前端据此展示「第几种导出」
+            params = _load_params(item.pop("jobParams", None))
+            # 导出按 jobKind 区分（lerobot / hdf5），前端据此展示格式
             item["jobKind"] = params.get("jobKind") or ""
             item["taskType"] = params.get("taskType")
-            # convert / merge 的产物桶（前端建合并任务时要带 bucket）
+            # 产物所在的桶
             item["bucket"] = params.get("bucket")
-            if item.get("jobType") == JobType.MERGE:
-                # 合并输入列表太长，给前端一个精简清单
-                item["sourceIds"] = [s.get("datalistId") for s in params.get("sources") or []]
+            if item.get("jobType") == JobType.BATCH:
+                # 一次导出多个数据：完整清单在 batchItems
+                item["sourceIds"] = [s.get("datalistId")
+                                     for s in params.get("batchItems") or []]
             artifact = self._artifact(item, params)
             if artifact:
                 item["artifact"] = artifact
@@ -404,7 +459,7 @@ class JobRepo:
         """已完成任务的可下载产物：{"objectKey","url"}；没有产物返回 None。"""
         if int(job.get("status") or 0) != int(JobStatus.SUCCESS):
             return None
-        if job.get("jobType") not in (JobType.CONVERT, JobType.MERGE):
+        if job.get("jobType") != JobType.BATCH:
             return None
         object_key = params.get("artifactObjectKey")
         bucket = params.get("bucket")
@@ -417,19 +472,8 @@ class JobRepo:
         except Exception:
             return {"objectKey": object_key, "url": None}
 
-    # ------------------------------------------------------------ 批次（同一请求发起的一组 convert）
-    def list_batch(self, batch_id: str, job_type: str = JobType.CONVERT) -> list[dict]:
-        """同一批创建的全部任务（convert 多个文件时带 jobParams.batchId）。"""
-        rows = db.session.execute(text("""
-            SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage, createdOn
-            FROM `t_shujujob`
-            WHERE jobType = :jobType AND isDeleted = 0
-              AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.batchId')) = :batchId
-            ORDER BY createdOn
-        """), {"jobType": job_type, "batchId": batch_id}).mappings().fetchall()
-        return [_as_dict(r) for r in rows]
-
-    def count_batch_by_status(self, batch_id: str, status, job_type: str = JobType.CONVERT) -> int:
+    # ------------------------------------------------------------ 批次（每次导出/上传一个 batchId）
+    def count_batch_by_status(self, batch_id: str, status, job_type: str = JobType.BATCH) -> int:
         row = db.session.execute(text("""
             SELECT COUNT(1) FROM `t_shujujob`
             WHERE jobType = :jobType AND isDeleted = 0 AND status = :status
@@ -438,51 +482,22 @@ class JobRepo:
                 "status": int(status)}).first()
         return int(row[0]) if row else 0
 
-    # ------------------------------------------------------------ 重新导出
-    def reset_for_reexport(self, datalist_id: str, job_type: str = JobType.CONVERT,
-                           task_type: int = None, commit: bool = True) -> Optional[str]:
-        """把该数据已结束的同类型任务改回待处理，返回 jobId；没有则返回 None。
-
-        导出页的「重新导出」：已有产物但用户想要新的一份（源文件可能更新了）。
-        之所以不新建一行而是复用原 jobId：convert 的 jobId 就是内容维度的 md5，
-        同一数据同一种导出永远是同一个 id，新建会撞 uk_jobId，也违背幂等约定。
-        未结束（待处理/处理中）的任务不动，返回 None 让调用方提示「正在导出」。
-        """
-        for item in self.list_exports([datalist_id]):
-            if item["jobType"] != job_type:
-                continue
-            if task_type is not None and int(item.get("taskType") or 0) != int(task_type):
-                continue
-            if int(item.get("status") or 0) not in (int(JobStatus.SUCCESS), int(JobStatus.FAILED)):
-                return None
-            db.session.execute(text("""
-                UPDATE `t_shujujob`
-                SET status = :pending, retryCount = 0, leaseUntil = NULL,
-                    errorMessage = NULL, modifiedOn = NOW()
-                WHERE jobId = :jobId
-            """), {"pending": int(JobStatus.PENDING), "jobId": item["jobId"]})
-            if commit:
-                db.session.commit()
-            return item["jobId"]
-        return None
-
-    # ------------------------------------------------------------ 导出记录（convert / merge 的产物）
+    # ------------------------------------------------------------ 导出记录（batch 的产物）
     def list_exports(self, datalist_ids: list[str]) -> list[dict]:
         """查询与这组数据「相关」的导出记录，按创建时间倒序。
 
         相关 = 命中下面任一条：
-          - convert 任务的 mdDatalistId 在这些 id 里
-          - merge 任务的 jobParams.sources 里引用了其中任一 id
-        同一批 convert 自动产生的 merge（jobParams.batchId）也会因此出现，
-        这样用户勾选了 a、b 后，既能看 a 单独导出的记录，也能看 a+b 合并的记录。
+          - batch 任务的 mdDatalistId 在这些 id 里
+          - batch 任务的 jobParams.batchItems 里引用了其中任一 id
         """
         ids = [str(i) for i in (datalist_ids or []) if i]
         if not ids:
             return []
         in_ids = ",".join(":d%d" % n for n in range(len(ids)))
-        # 用 JSON_CONTAINS 判断 sources 数组里有没有 datalistId 等于给定值
+        # 用 JSON_CONTAINS 判断 batchItems 数组里有没有 datalistId 等于给定值
         contains = " OR ".join(
-            "JSON_CONTAINS(COALESCE(jobParams, '[]'), JSON_OBJECT('datalistId', :d%d))" % n
+            "JSON_CONTAINS(COALESCE(jobParams, '[]'), "
+            "JSON_OBJECT('datalistId', :d%d), '$.batchItems')" % n
             for n in range(len(ids))
         )
         params = {"d%d" % n: v for n, v in enumerate(ids)}
@@ -490,44 +505,48 @@ class JobRepo:
             SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage,
                    createdOn, modifiedOn
             FROM `t_shujujob`
-            WHERE jobType IN (:convert, :merge)
+            WHERE jobType = :batch
               AND isDeleted = 0
               AND (mdDatalistId IN ({in_ids}) OR ({contains}))
             ORDER BY createdOn DESC
             LIMIT 200
-        """), {**params, "convert": JobType.CONVERT, "merge": JobType.MERGE}
+        """), {**params, "batch": JobType.BATCH}
         ).mappings().fetchall()
 
         result = []
         for r in rows:
             item = _as_dict(r)
-            params_ = item.pop("jobParams", None) or {}
+            params_ = _load_params(item.pop("jobParams", None))
             item["jobKind"] = params_.get("jobKind") or ""
             item["taskType"] = params_.get("taskType")
+            # 一次导出多个数据：完整清单在 batchItems（mdDatalistId 只是第一个）
             item["sourceIds"] = [s.get("datalistId")
-                                 for s in params_.get("sources") or []] \
-                if item["jobType"] == JobType.MERGE else [item["mdDatalistId"]]
+                                 for s in params_.get("batchItems") or []] \
+                or [item["mdDatalistId"]]
             # 各源的上传名称：记录里只存了 id，显示还得看 t_datalist
             names = self._names(item["sourceIds"])
             item["sourceNames"] = [names.get(i) or i for i in item["sourceIds"]]
             item["artifact"] = self._artifact(item, params_)
-            # 每个源「现在」的产物版本：
-            #   - merge：和记录里当时的产物（jobParams.sourceObjectKeys）一比，
-            #     值不同 = 数据后来重新导出过，这条合并结果已过期
-            #   - convert：记录本身的产物就是它，自比永远不冲突
+            # 每个源「现在」的产物版本：和记录里当时的产物
+            # （jobParams.sourceObjectKeys，单数据也写）一比，
+            # 值不同 = 数据后来重新导出过，这条结果已过期
             used_all = params_.get("sourceObjectKeys") or {}
+            if not isinstance(used_all, dict):
+                used_all = {}
             now = self._source_versions(
                 item["sourceIds"],
-                item.get("taskType") or (TaskType.LEROBOT if item["jobType"] == JobType.MERGE
-                                         else None))
+                item.get("taskType") or TaskType.LEROBOT)
             versions = {}
             for i in item["sourceIds"]:
-                used = used_all.get(i) or (item["artifact"] or {}).get("objectKey")
                 current = now.get(i)
+                # 单数据导出：记录自己的产物就是该数据当时的产物
+                # （jobParams.sourceObjectKeys 没写时兜底，兼容早期记录）
+                used = used_all.get(i)
+                if not used and item["mdDatalistId"] == i:
+                    used = (item["artifact"] or {}).get("objectKey")
                 versions[i] = {"used": used, "current": current,
                                "stale": bool(used and current and used != current)}
             item["sourceVersions"] = versions
-            item["artifact"] = self._artifact(item, params_)
             # 时间统一成 "YYYY-MM-DD HH:MM:SS"：datetime 直接丢给 Flask 会序列化成
             # RFC 822（"Mon, 21 Dec 2026 15:19:37 GMT"），前端按 ISO 解析会错位
             item["createdOn"] = _fmt_time(item.get("createdOn"))
@@ -537,13 +556,15 @@ class JobRepo:
 
     def _source_versions(self, datalist_ids: list[str],
                          task_type: int = None) -> dict[str, Optional[str]]:
-        """datalistId -> 它最新那次成功 convert 的产物 objectKey。
+        """datalistId -> 它最新那次成功导出的产物 objectKey。
 
-        task_type 不传时只看 LeRobot（合并只合并 LeRobot 产物）。
+        两处要看：单数据导出的产物在 jobParams.artifactObjectKey，
+        多数据导出（合并结果）在各源的 jobParams.batchArtifacts[id]。
+        task_type 不传时只看 LeRobot。
 
-        返回 {"id": "xxx-lerobot-时间戳.tar.gz"} 或 {"id": None}（还没成功转换过）。
-        合并记录里存的是「合并当时用的产物」，和这里一比就知道是不是旧产物：
-        值不同 = 数据后来又重新导出过，这条合并结果已经过期。
+        返回 {"id": "xxx-lerobot-时间戳.tar.gz"} 或 {"id": None}（还没成功导出过）。
+        导出记录里存的是「导出当时用的产物」，和这里一比就知道是不是旧产物：
+        值不同 = 数据后来又重新导出过，这条结果已经过期。
         """
         ids = [str(i) for i in (datalist_ids or []) if i]
         if not ids:
@@ -551,22 +572,31 @@ class JobRepo:
         in_ids = ",".join(":d%d" % n for n in range(len(ids)))
         kind = TaskType.LEROBOT if task_type is None else int(task_type)
         rows = db.session.execute(text(f"""
-            SELECT mdDatalistId,
-                   JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.artifactObjectKey')) AS artifact
+            SELECT jobParams
             FROM `t_shujujob`
-            WHERE jobType = :convert AND isDeleted = 0 AND status = :success
-              AND mdDatalistId IN ({in_ids})
+            WHERE jobType = :batch AND isDeleted = 0 AND status = :success
+              AND (mdDatalistId IN ({in_ids})
+                   OR JSON_OVERLAPS(JSON_EXTRACT(jobParams, '$.batchItems'),
+                                    CAST(:ids_json AS JSON)))
               AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.taskType')) = :taskType
             ORDER BY modifiedOn
         """), {**{"d%d" % n: v for n, v in enumerate(ids)},
-               "convert": JobType.CONVERT,
+               "ids_json": json.dumps([{"datalistId": i} for i in ids]),
+               "batch": JobType.BATCH,
                "success": int(JobStatus.SUCCESS),
                "taskType": str(kind)}).mappings().fetchall()
-        # 同一数据同种导出只有一个 jobId（重新导出复用），取最后即最新
+        # 同一数据同种导出会有多条历史（每次导出新一条），按 modifiedOn 取最后即最新
         latest = {i: None for i in ids}
         for r in rows:
-            if r["artifact"]:
-                latest[r["mdDatalistId"]] = r["artifact"]
+            params_ = _load_params(r["jobParams"])
+            single = params_.get("artifactObjectKey")
+            merged = params_.get("batchArtifacts") or {}
+            if not isinstance(merged, dict):
+                merged = {}
+            for i in ids:
+                artifact = merged.get(i) or single
+                if artifact:
+                    latest[i] = artifact
         return latest
 
     def _names(self, datalist_ids: list[str]) -> dict:
@@ -582,23 +612,69 @@ class JobRepo:
         return {r["datalistId"]: r["c_wenjianmingcheng"] for r in rows if r["c_wenjianmingcheng"]}
 
     def current_export(self, datalist_id: str, task_type: int) -> Optional[dict]:
-        """某个数据当前最新的那次导出（同类型的 convert）。
+        """某个数据当前最新的一次导出（同类型的 batch 任务）。
 
-        导出页要回答两个问题：
-          1. 这次勾选的数据是不是已经有导出过（按钮显示「重新导出」）
-          2. 点导出时能不能直接给现成链接（省一次转换）
-        只看同 taskType 的 convert（lerobot / hdf5 分开，互不影响）；
-        仍在处理中或失败的也返回，由前端按 status 展示进度或错误。
+        每次导出都会新建一条，所以同一数据同类型会累积多条历史；「当前」指
+        创建时间最新的那条。导出页用它判断「有没有任务还在跑」（并发在跑时
+        把导出按钮禁用），也用它展示最近一次的结果/报错。
+        只看同 taskType 的 batch（lerobot / hdf5 分开，互不影响）；
+        仍在处理中或失败的也会返回，由前端按 status 展示进度或错误。
         """
-        exports = self.list_exports([datalist_id])
-        for item in exports:
-            # 只要单条数据的 convert：merge 记录也带 taskType，但它合并的是别人，
-            # 不能因为勾选里有过这组数据就把按钮判成「已导出」。
-            if item["jobType"] != JobType.CONVERT:
-                continue
-            if int(item.get("taskType") or 0) == int(task_type):
-                return item
-        return None
+        return self._current_exports([datalist_id], task_type).get(str(datalist_id))
+
+    def _current_exports(self, datalist_ids: list[str], task_type: int = None) -> dict:
+        """批量版 current_export：datalistId -> 它最新那条符合条件的 batch。
+
+        一次查询取全部，避免对每个数据各查一遍（每个都要签产物链接、查名称）。
+        多数据导出时 mdDatalistId 只是第一个数据，其余的要靠 batchItems 找：
+        所以先按 mdDatalistId 查，再按 batchItems 里的成员补齐，取两者里更新的。
+        """
+        ids = [str(i) for i in (datalist_ids or []) if i]
+        if not ids:
+            return {}
+        in_ids = ",".join(":d%d" % n for n in range(len(ids)))
+        params = {"d%d" % n: v for n, v in enumerate(ids)}
+        # batchItems 里带这个数据的批（mdDatalistId 不是它的情况）
+        member = " OR ".join(
+            "JSON_CONTAINS(COALESCE(jobParams, '[]'), "
+            "JSON_OBJECT('datalistId', :d%d), '$.batchItems')" % n
+            for n in range(len(ids))
+        )
+        sql = f"""
+            SELECT jobId, mdDatalistId, jobType, jobParams, status, errorMessage,
+                   createdOn, modifiedOn
+            FROM `t_shujujob`
+            WHERE jobType = :batch AND isDeleted = 0
+              AND (mdDatalistId IN ({in_ids}) OR ({member}))
+        """
+        params["batch"] = JobType.BATCH
+        if task_type is not None:
+            sql += " AND JSON_UNQUOTE(JSON_EXTRACT(jobParams, '$.taskType')) = :taskType"
+            params["taskType"] = str(int(task_type))
+        sql += " ORDER BY createdOn DESC"
+        rows = db.session.execute(text(sql), params).mappings().fetchall()
+
+        latest = {}
+        for r in rows:
+            item = _as_dict(r)
+            params_ = _load_params(item.pop("jobParams", None))
+            item["jobKind"] = params_.get("jobKind") or ""
+            item["taskType"] = params_.get("taskType")
+            item["batchId"] = params_.get("batchId")
+            batch_ids = [s.get("datalistId") for s in params_.get("batchItems") or []]
+            item["sourceIds"] = batch_ids or [item["mdDatalistId"]]
+            names = self._names(item["sourceIds"])
+            item["sourceNames"] = [names.get(i) or i for i in item["sourceIds"]]
+            item["artifact"] = self._artifact(item, params_)
+            item["createdOn"] = _fmt_time(item.get("createdOn"))
+            item["modifiedOn"] = _fmt_time(item.get("modifiedOn"))
+            # 已按 createdOn 倒序：一条批记录可能同时属于多个数据，
+            # 每个数据各自第一次遇到它就是它最新的那条
+            for did in item["sourceIds"]:
+                key = str(did)
+                if key in ids and key not in latest:
+                    latest[key] = item
+        return latest
 
     def count_running(self, job_type: str) -> int:
         row = db.session.execute(text("""

@@ -8,7 +8,6 @@
       claim(jobType, slots)    -> 原子认领（含依赖检查）
       交给工作线程执行（每个任务一个线程）
       run / succeed / fail
-      同批 convert 全部成功后自动建 merge（_maybe_merge_batch）
   t_rizhi 统一落日志
 
 并发模型：
@@ -41,14 +40,13 @@ from app.utils.memory_log import MemoryLog
 logger = logging.getLogger(__name__)
 
 _tick_lock = threading.Lock()
-repo_job = JobRepo()
-repo_other = OtherRepo()
+# 注意：不要在模块级实例化 Repo。Repo 不持有 session（db.session 是 current_app 作用域的），
+# 但模块级实例会让「哪个进程/哪次导入的单例」这种隐性问题很难排查。
+# 每次用都现建，代价是一个空对象。
 
 # 本地正在执行的任务：jobId -> 工作线程。只在 _tick_lock 内读写。
 _running: dict[str, threading.Thread] = {}
 _running_lock = threading.Lock()
-# 批次自动合并串行执行：多个 convert 同时跑完会一起进来
-_merge_lock = threading.Lock()
 
 
 def _max_concurrent_override(app, job_type: str, default: int) -> int:
@@ -98,15 +96,19 @@ def _start_worker(app, job_impl: Job, row: dict) -> None:
 
 def _run_one(job_impl: Job, row: dict) -> None:
     log = MemoryLog()
+    repo_job = JobRepo()
+    repo_other = OtherRepo()
     job_id = row["jobId"]
     datalist_id = row["mdDatalistId"]
     # 日志里带文件名，只看 uuid 分不清是哪条数据。
-    # merge 的 jobParams 里有 sources，主数据用第一个源，并标明共几个。
+    # 一次导出多个数据时 jobParams 里有 batchItems，日志里列全并标明共几个。
+    # 日志关联的 datalistId 仍取行上的 mdDatalistId（t_rizhi.c_datalistId 是单值），
+    # 多数据导出的完整清单写在 c_contents 里。
     params = row.get("jobParams") or {}
-    if row.get("jobType") == JobType.MERGE and params.get("sources"):
-        sources = params["sources"]
-        dataset = "、".join(dataset_desc(s) for s in sources)
-        dataset = f"{len(sources)} 个数据合并：{dataset}"
+    if row.get("jobType") == JobType.BATCH and len(params.get("batchItems") or []) > 1:
+        items = params["batchItems"]
+        dataset = "、".join(dataset_desc(i) for i in items)
+        dataset = f"{len(items)} 个数据导出：{dataset}"
     else:
         dataset = dataset_desc({"objectKey": params.get("mcapObjectKey")
                                 or params.get("objectKey"),
@@ -129,7 +131,6 @@ def _run_one(job_impl: Job, row: dict) -> None:
     beater.start()
 
     result = None
-    failed = False
     try:
         job_impl.before(row, log)
         result = job_impl.run(row, log)
@@ -137,56 +138,22 @@ def _run_one(job_impl: Job, row: dict) -> None:
     except SoftError as e:
         log.info(f"任务可重试失败（{row['jobType']}，数据 {dataset}）：{e}")
         repo_job.fail(job_id, str(e), retryable=True)
-        failed = True
     except FatalError as e:
         log.info(f"任务不可重试失败（{row['jobType']}，数据 {dataset}）：{e}")
         repo_job.fail(job_id, str(e), retryable=False)
-        failed = True
     except Exception as e:  # 未预期异常按可重试处理，交给 maxRetry 兜底
         logger.exception(f"任务异常 {job_id}")
         log.info(f"任务异常（{row['jobType']}，数据 {dataset}，{type(e).__name__}）：{e}")
         repo_job.fail(job_id, f"{type(e).__name__}: {e}", retryable=True)
-        failed = True
     else:
         next_id = repo_job.succeed(job_id, result if isinstance(result, dict) else None)
         log.info(f"任务成功：{job_id}" + (f"，已解锁下一环 {next_id}" if next_id else ""))
     finally:
         stop_beat.set()
         try:
-            repo_other.insert_log(datalist_id, log.get_logs())
+            repo_other.insert_log(datalist_id, log.get_logs(), jobId=job_id)
         except Exception as e:
             logger.warning(f"写任务日志失败 {job_id}: {e}")
-
-    # 同一批 convert（一次请求传多个数据）全成功后自动建 merge
-    if row["jobType"] == JobType.CONVERT:
-        _maybe_merge_batch(row, log, failed)
-
-
-def _maybe_merge_batch(row: dict, log: MemoryLog, failed: bool) -> None:
-    """convert 结束时检查批次：全部成功才建 merge。
-
-    多个 convert 并行跑完时可能同时进这里，用 _merge_lock 串起来：
-    既避免并发插入同一个 merge（uk_jobId 冲突），也避免重复打日志。
-    失败只记日志，不影响已成功的 convert（merge 也可以稍后手动补建）。
-    """
-    batch_id = (row.get("jobParams") or {}).get("batchId")
-    if not batch_id:
-        return
-    with _merge_lock:
-        try:
-            from app.services.dispatcher import Dispatcher
-
-            if failed:
-                log.info(f"批次 {batch_id} 内有 convert 失败，不自动合并")
-                return
-            merge = Dispatcher().maybe_dispatch_merge(batch_id, commit=True)
-            if merge:
-                log.info(f"批次 {batch_id} 全部转换完成，已建合并任务 {merge['jobId']}")
-            else:
-                log.info(f"批次 {batch_id} 还有未完成的 convert，暂不合并")
-        except Exception as e:
-            logger.exception(f"批次 {batch_id} 自动合并检查失败")
-            log.info(f"自动合并检查失败：{e}")
 
 
 def tick(app) -> int:
@@ -196,6 +163,7 @@ def tick(app) -> int:
         return 0
     try:
         with app.app_context():
+            repo_job = JobRepo()
             _reap_finished()
 
             reclaimed = repo_job.reclaim_expired()
@@ -233,9 +201,8 @@ def tick_async(app) -> None:
 def dispatch_async(app, datalist_id, filename, base_params, created_by=None) -> None:
     """先入库、后建任务：t_datalist 已提交后，由后台线程建任务链并立即跑一轮。
 
-    与 tick_async 的区别是它自己开 app_context（其它线程没有请求上下文），
-    所以 JobRepo 也在 app_context 里现建：模块级的 repo_job 只在 tick 的上下文中可用，
-    新线程里直接复用会因为拿不到 db.session 而失败。
+    与 tick_async 的区别是它自己开 app_context（其它线程没有请求上下文）。
+    这里的 DB 操作全在 app_context 内现建 Repo（不依赖模块级实例）。
     """
     def _target():
         try:

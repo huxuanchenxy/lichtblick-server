@@ -1,9 +1,8 @@
 修改数据库连接：
 app/__init__.py
 
-修改定时任务间隔：
-app/schedule/convert_task.py
-schedule.every(1).minutes.do(run_convert_task)
+修改定时任务间隔（调度器 + 并发上限）：
+config.ini 的 [TASK] 段（period / batch / normalize / info / quality）
 
 
 docker compose build

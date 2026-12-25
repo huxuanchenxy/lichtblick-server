@@ -42,7 +42,4 @@ value：
 50	全部	true（不拼任何过滤）
 
 
-        if jobs:
-            from flask import current_app
-            from app.schedule.job_scheduler import tick_async
-            tick_async(current_app._get_current_object())
+http://localhost:8800/#/export?datalistIds=0001003-a5aead6969004bac9297abf254f8d7e6

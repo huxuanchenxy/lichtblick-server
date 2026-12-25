@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 from datetime import datetime
@@ -8,6 +9,10 @@ from app.models.base import Base
 from app.models import Options, Skill, DataProcessTask, ConvertedFiles, Device
 from sqlalchemy import text
 from app.extensions import db
+
+logger = logging.getLogger(__name__)
+
+
 class OtherRepo:
     def get_Objects(self):
         data = db.session.query(Options).filter(Options.fieldName == "caozuowuti").all()
@@ -57,6 +62,48 @@ class OtherRepo:
         row = db.session.execute(sql_state_fields, {"shujuid": shujuid}).fetchone()
         # breakpoint()         
         return row
+
+    def get_log_by_job_id(self, job_id):
+        """按任务 id 取日志（精确命中，不会和同数据的其它任务串台）。
+
+        没有 c_jobId 列（DDL 未执行）时返回 None，不抛异常。
+        """
+        sql = text("""
+            SELECT c_rizhineirong FROM t_rizhi
+            WHERE c_jobId = :jobId
+            ORDER BY CreatedOn DESC
+            LIMIT 1
+        """)
+        try:
+            return db.session.execute(sql, {"jobId": job_id}).fetchone()
+        except Exception as e:
+            db.session.rollback()
+            if "Unknown column" in str(e):
+                return None
+            raise
+
+    def list_logs_by_datalist_id(self, shujuid):
+        """某个数据的全部日志（按时间倒序），带 jobId，便于前端列出多份。
+
+        没有 c_jobId 列时该列返回 NULL。
+        """
+        sql = text("""
+            SELECT c_jobId, CreatedOn, c_rizhineirong FROM t_rizhi
+            WHERE c_shujuid = :shujuid
+            ORDER BY CreatedOn DESC
+        """)
+        sql_legacy = text("""
+            SELECT NULL AS c_jobId, CreatedOn, c_rizhineirong FROM t_rizhi
+            WHERE c_shujuid = :shujuid
+            ORDER BY CreatedOn DESC
+        """)
+        try:
+            return db.session.execute(sql, {"shujuid": shujuid}).fetchall()
+        except Exception as e:
+            db.session.rollback()
+            if "Unknown column" not in str(e):
+                raise
+            return db.session.execute(sql_legacy, {"shujuid": shujuid}).fetchall()
       
     def insert_task(self, task_list):        
         formatted_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -374,18 +421,19 @@ class OtherRepo:
         db.session.commit()
 
 
-    def insert_log(self, id, content):
+    def insert_log(self, id, content, jobId=None):
         """
         id: 可以是数据列表的id或者是转换task的id
+        jobId: 任务 id（t_shujujob.jobId）。新调度器传，老流程（质检/旧转换）不传，
+               写 NULL。按任务查日志靠它精确命中，不和数据 id 混用。
+
+        t_rizhi.c_jobId 是新增列（scripts/alter_rizhi_add_jobid.sql）。
+        如果开发库还没执行那段 DDL，这里自动退回不带 jobId 的写法，
+        保证日志不会因为改表没跟上而整条丢失。
         """
 
-        sql = text(f"""
-            INSERT INTO t_rizhi (rizhiId, createdOn, createdBy, ownerUser, ownerDepartment, isDeleted, c_shujuid, c_rizhineirong) 
-                VALUES (:rizhiId, :createdOn, :createdBy, :ownerUser, :ownerDepartment, :isDeleted, :c_shujuid, :c_rizhineirong)
-        """)
-        guid = uuid.uuid4().hex
         params = {
-            "rizhiId": f"0000000-{guid}",
+            "rizhiId": f"0000000-{uuid.uuid4().hex}",
             "createdOn": datetime.now(),
             "createdBy": "script",
             "ownerUser": "script",
@@ -394,8 +442,46 @@ class OtherRepo:
             "c_shujuid": id,
             "c_rizhineirong": content
         }
-        db.session.execute(sql, params)
+
+        sql_with_job = text("""
+            INSERT INTO t_rizhi (rizhiId, createdOn, createdBy, ownerUser, ownerDepartment, isDeleted, c_shujuid, c_jobId, c_rizhineirong) 
+                VALUES (:rizhiId, :createdOn, :createdBy, :ownerUser, :ownerDepartment, :isDeleted, :c_shujuid, :c_jobId, :c_rizhineirong)
+        """)
+        sql_without_job = text("""
+            INSERT INTO t_rizhi (rizhiId, createdOn, createdBy, ownerUser, ownerDepartment, isDeleted, c_shujuid, c_rizhineirong) 
+                VALUES (:rizhiId, :createdOn, :createdBy, :ownerUser, :ownerDepartment, :isDeleted, :c_shujuid, :c_rizhineirong)
+        """)
+
+        if jobId:
+            # 先按「带 jobId」写。表还没加列时 MySQL 报 Unknown column，
+            # 再退回老写法，保证日志不会丢。
+            # 不用 _has_jobid_column() 预判：那个查询在并发下可能返回错误值，
+            # 会把本该带 jobId 的日志写成 NULL（曾经真实发生过）。
+            params["c_jobId"] = jobId
+            try:
+                db.session.execute(sql_with_job, params)
+                db.session.commit()
+                return
+            except Exception as e:
+                db.session.rollback()
+                if "Unknown column" not in str(e):
+                    raise
+                # 表确实没有 c_jobId 列：退回老写法，但要留下痕迹，
+                # 否则「日志写进去了但按任务查不到」会变成静默故障。
+                logger.warning(f"t_rizhi 没有 c_jobId 列，日志 {id} 将不带 jobId 写入"
+                               f"（原 jobId={jobId}）")
+                params.pop("c_jobId", None)
+                # 日志 id 每次重写，避免失败那次已经消耗掉但事务回滚
+                params["rizhiId"] = f"0000000-{uuid.uuid4().hex}"
+        db.session.execute(sql_without_job, params)
         db.session.commit()
+
+    def _has_jobid_column(self):
+        """t_rizhi 是否已有 c_jobId 列。仅用于排查/一次性脚本，业务路径不依赖它
+        （insert_log / 查询都改成「先试带 jobId 的 SQL，Unknown column 再退回」，
+        避免预检查在并发下返回错误值）。"""
+        cols = db.session.execute(text("SHOW COLUMNS FROM t_rizhi")).fetchall()
+        return any(str(c[0]).lower() == "c_jobid" for c in cols)
     
     
     

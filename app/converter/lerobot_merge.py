@@ -172,8 +172,8 @@ class LeRobotMergerV21:
         验证所有数据集的 features 是否一致
         如果不一致，打印详细差异并抛出异常，拒绝合并
 
-        日志/异常里的数据集名用 path.name，MergeJob 会把解压目录命名成
-        datalistId，所以这里看到的「数据集 X」就是具体的那个数据。
+        日志/异常里的数据集名用 path.name，BatchJob 会把目录命名成
+        「上传名称@短id」，所以这里看到的「数据集 X」就是具体的那个数据。
         """
         if len(dataset_infos) <= 1:
             self.log.info("   ✅ 只有一个数据集，无需验证")
@@ -326,8 +326,13 @@ class LeRobotMergerV21:
                 
                 for parquet_file in sorted(chunk_dir.glob("episode_*.parquet")):
                     df = pd.read_parquet(parquet_file)
-                    
-                    original_ep_idx = df['episode_index'].iloc[0] if len(df) > 0 else 0
+
+                    # episode 编号以文件名为准，不用 df['episode_index'].iloc[0]：
+                    # 源数据集超过 EPISODES_PER_CHUNK 时会分块，chunk-001 里的小项
+                    # episode_index 又从 0 开始，用列值会和 chunk-000 撞号，
+                    # 导致 stats / episodes.jsonl / 视频文件全部对错位。
+                    m = re.search(r'episode_(\d+)\.parquet$', parquet_file.name)
+                    original_ep_idx = int(m.group(1)) if m else 0
                     
                     # 获取旧的 task_index
                     old_task_idx = None
@@ -385,12 +390,11 @@ class LeRobotMergerV21:
                                     shutil.copy2(src_video, target_video)
                                     self.total_videos += 1
                     
-                    # 🔧 获取 description
+                    # 🔧 获取 description（按源数据集的 episodes.jsonl，一次读出来复用）
                     description = ""
-                    episodes = self._load_episodes(src_path)
-                    for info in episodes:
-                        if info.get('episode_index') == original_ep_idx:
-                            description = info.get('description')
+                    for ep_info in self._load_episodes(src_path):
+                        if ep_info.get('episode_index') == original_ep_idx:
+                            description = ep_info.get('description')
                             break
 
                     # episodes.jsonl 包含 episode_index, num_frames, task_index
@@ -437,34 +441,38 @@ class LeRobotMergerV21:
         return episodes
     
     def _save_info(self, meta_dir: Path, dataset_infos: List[Dict]):
-        """保存 info.json，使用 v2.1 标准格式"""
-        template_info = dataset_infos[0]['info']
-        
-        # ✅ v2.1 标准写法：单个字符串模板，使用 {video_key} 占位符
+        """写合并后的 info.json：特征沿用第一个源，总数用合并后的统计。"""
+
+        # 特征取第一个数据集（_validate_features 已校验完全一致）
+        features = dataset_infos[0]["info"]["features"]
+
+        # fps / robot_type 同样取自第一个源，避免不同源里混用
+        fps = dataset_infos[0]["info"].get("fps", 30)
+        robot_type = dataset_infos[0]["info"].get("robot_type", "")
         video_path_template = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
-        
+
         splits = f"0:{self.total_episodes}"
-        new_info = {
+        info = {
             "codebase_version": "v2.1",
-            "robot_type": template_info.get("robot_type", "unknown"),
+            "robot_type": robot_type,
             "total_episodes": self.total_episodes,
             "total_frames": self.frame_offset,
             "total_tasks": self.total_tasks,
-            "total_videos": self.total_videos,
+            "total_videos": self.total_episodes * len(dataset_infos[0]["video_keys"]),
             "total_chunks": self.total_chunks,
             "chunks_size": self.EPISODES_PER_CHUNK,
-            "fps": template_info.get("fps", 30),
-            "splits": {
-                "train": splits
-            },
+            "fps": fps,
+            "splits": {splits.split(":")[0]: splits},
             "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
             "video_path": video_path_template, 
-            "features": template_info.get("features", {}),
+            "features": features,
         }
-        
-        with open(meta_dir / "info.json", 'w', encoding='utf-8') as f:
-            json.dump(new_info, f, indent=2, ensure_ascii=False)
-    
+
+        info_path = meta_dir / "info.json"
+        with open(info_path, 'w', encoding='utf-8') as f:
+            json.dump(info, f, indent=4, ensure_ascii=False)
+        self.log.info(f"   ✅ 已保存 info.json: {info_path}")
+
     def _save_episodes_jsonl(self, meta_dir: Path, episode_meta: List[Dict]):
         """保存 episodes.jsonl，包含 task_index"""
         with open(meta_dir / "episodes.jsonl", 'w', encoding='utf-8') as f:
@@ -504,6 +512,6 @@ class LeRobotMergerV21:
 
 
 def merge_lerobot(params):
-    """已由 MergeJob（app/services/jobs/merge_job.py）取代，保留空实现防止旧引用报错。"""
-    logging.info("merge_lerobot 已废弃，合并改由 t_shujujob / MergeJob 执行")
+    """已由 BatchJob（app/services/jobs/batch_job.py）取代，保留空实现防止旧引用报错。"""
+    logging.info("merge_lerobot 已废弃，导出合并改由 t_shujujob / BatchJob 执行")
     
