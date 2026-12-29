@@ -6,6 +6,7 @@ from pathlib import Path
 import configparser
 from app.extensions import db
 from app.views import bp_annotation
+from app.views import bp_annotation_version
 from app.views import bp_other
 from app.views import bp_monitor
 from app.views import bp_convert
@@ -153,6 +154,9 @@ def create_app(initdb=False):
     start_schedule(app)
 
     app.register_blueprint(bp_annotation)
+
+    # 标注版本（按数据 + 版本号整份 JSON 存取，乐观锁）
+    app.register_blueprint(bp_annotation_version)
     app.register_blueprint(bp_other)
     app.register_blueprint(bp_monitor)
     app.register_blueprint(bp_convert)
