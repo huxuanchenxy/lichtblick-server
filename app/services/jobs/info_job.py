@@ -302,6 +302,17 @@ class InfoJob(Job):
                 )
             except Exception as e:
                 log.info(f"信息回填 t_datalist 失败：{datalist_id} {type(e).__name__}: {e}")
+            try:
+                from app.repos.shujutopic_repo import ShujutopicRepo
+                created_by = job.get("createdBy") or params.get("userid") or ""
+                inserted = ShujutopicRepo().replace_topics(
+                    datalist_id, info.get("topics") or [], created_by=created_by)
+                log.info(
+                    f"topic 回填 t_shujutopic：mdDatalistId={datalist_id} "
+                    f"topic数={inserted}"
+                )
+            except Exception as e:
+                log.info(f"topic 回填 t_shujutopic 失败：{datalist_id} {type(e).__name__}: {e}")
         elif not pictures:
             log.info("无图像话题首帧，跳过 c_suolvetu 回填")
 
