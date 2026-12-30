@@ -16,7 +16,9 @@
 """
 
 from flask import Blueprint, request
+from sqlalchemy import text
 
+from app.extensions import db
 from app.models import Renwudongzuo
 from app.repos import TaskActionRepo, DictRepo
 from app.utils.utils import parse_params
@@ -208,5 +210,102 @@ def delete_item():
         user_id = (request.params.get('userId', '') or '').strip()
         result = repo.delete(item_id, user_id=user_id)
         return {"code": 0, "data": result, "message": ""}
+    except Exception as e:
+        return {"code": 1, "data": None, "message": str(e)}
+
+
+# ---------------------------------------------------------------- 按采集任务查项目动作
+# 链路：采集任务ID = t_caijirenwunew.caijirenwuNewId
+#         -> 取它的 c_suoshuxiangmu（所属项目）
+#         -> t_xiangmurenwudongzuo.mdXiangmuliebiaoId = 这个项目
+#         -> c_skill / c_objecta / c_objectb 是字典 c_paixuhao，按类型取中文名
+_TASK_SQL = text("""
+    SELECT caijirenwuNewId, c_caijirenwumingcheng, c_suoshuxiangmu
+    FROM `t_caijirenwunew`
+    WHERE caijirenwuNewId = :task_id AND isDeleted = 0
+""")
+
+
+def _task_actions(task_id):
+    """采集任务所属项目的动作列表，按配置顺序（t_xiangmurenwudongzuo.autoId）。
+
+    返回 (data, error)；data = {"taskId","taskName","xiangmuId","xiangmuName","actions"}。
+    只按采集任务 ID 关联，不依赖 t_datalist：任务刚建、还没采数据时也能查到动作。
+    """
+    task = db.session.execute(_TASK_SQL, {"task_id": task_id}).mappings().first()
+    if not task:
+        return None, f"采集任务不存在：{task_id}"
+
+    xiangmu_id = task.get("c_suoshuxiangmu") or ""
+    xiangmu_name = ""
+    if xiangmu_id:
+        xiangmu_name = (db.session.execute(text("""
+            SELECT c_xiangmumingcheng FROM `t_xiangmuliebiao`
+            WHERE xiangmuliebiaoId = :id AND isDeleted = 0
+        """), {"id": xiangmu_id}).scalar() or "")
+
+    actions = []
+    if xiangmu_id:
+        rows = db.session.execute(text("""
+            SELECT xiangmurenwudongzuoId, c_skill, c_objecta, c_objectb, c_descriptions
+            FROM `t_xiangmurenwudongzuo`
+            WHERE mdXiangmuliebiaoId = :id AND isDeleted = 0
+            ORDER BY autoId
+        """), {"id": xiangmu_id}).mappings().all()
+        for r in rows:
+            if not r["xiangmurenwudongzuoId"]:
+                continue
+            actions.append({
+                "xiangmurenwudongzuoId": r["xiangmurenwudongzuoId"],
+                "c_skill": r["c_skill"],
+                "c_objecta": r["c_objecta"],
+                "c_objectb": r["c_objectb"],
+                "c_descriptions": r["c_descriptions"] or "",
+            })
+
+    # 三种类型一次查回，键为 (字典类型, c_paixuhao)：不同类型编号会重复，不能只按编号取
+    labels = {(item.dict_type, int(item.sort_order)): item.label_zh or ''
+              for item in dict_repo.get_all()
+              if item.sort_order is not None}
+
+    def _label(dict_type, code):
+        try:
+            return labels.get((dict_type, int(code)), '') if code is not None else ''
+        except (TypeError, ValueError):
+            return ''
+
+    for a in actions:
+        a["skillName"] = _label(DICT_TYPE_SKILL, a["c_skill"])
+        a["objectaName"] = _label(DICT_TYPE_OBJECT_A, a["c_objecta"])
+        a["objectbName"] = _label(DICT_TYPE_OBJECT_B, a["c_objectb"])
+
+    return ({"taskId": task_id,
+             "taskName": task.get("c_caijirenwumingcheng") or "",
+             "xiangmuId": xiangmu_id,
+             "xiangmuName": xiangmu_name, "actions": actions}, None)
+
+
+@bp.route('/get_task_action_by_taskId', methods=['GET', 'POST'])
+def get_task_action_by_taskId():
+    """传入采集任务ID，返回它所属项目里配置的任务动作列表。
+
+    参数：taskId（也兼容 caijirenwuNewId / id）
+    返回 data = {"taskId","taskName","xiangmuId","xiangmuName",
+                 "actions":[{"xiangmurenwudongzuoId","c_skill","c_objecta",
+                             "c_objectb","c_descriptions"}]}
+    其中 c_skill / c_objecta / c_objectb 仍是字典编号；
+    中文名另给 skillName / objectaName / objectbName（字典 c_zhongwenmingcheng）。
+    """
+    task_id = (request.values.get('taskId')
+               or request.values.get('caijirenwuNewId')
+               or request.values.get('id')
+               or (request.get_json(silent=True) or {}).get('taskId') or '').strip()
+    if not task_id:
+        return {"code": 1, "data": None, "message": "缺少采集任务ID"}
+    try:
+        data, err = _task_actions(task_id)
+        if err:
+            return {"code": 1, "data": None, "message": err}
+        return {"code": 0, "data": data, "message": ""}
     except Exception as e:
         return {"code": 1, "data": None, "message": str(e)}

@@ -1,4 +1,5 @@
 from .annonation_view import bp as bp_annotation
+from .annonation_version_view import bp as bp_annotation_version
 from .other_view import bp as bp_other
 from .monitor_view import bp as bp_monitor
 from .convert_view import bp as bp_convert

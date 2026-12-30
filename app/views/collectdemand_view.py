@@ -24,6 +24,32 @@ repo = CollectDemandRepo()
 dict_repo = DictRepo()
 
 DICT_TYPE_TASK = '任务类型'
+ADMIN_ROLE_ID = '0000023-00000000000000000000000000000001'
+ADMIN_ROLE_NAMES = {'管理员角色', '系统管理员', '管理员'}
+
+
+def _is_admin(params):
+    """判断当前登录角色是否为管理员（前端传 isAdmin / roleNames / roleId）。"""
+    raw = params.get('isAdmin')
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if s in ('1', 'true', 'yes'):
+            return True
+        if s in ('0', 'false', 'no'):
+            return False
+    names = params.get('roleNames')
+    if isinstance(names, str):
+        try:
+            names = json.loads(names)
+        except Exception:
+            names = [x for x in names.split(',') if x]
+    if isinstance(names, list) and any(str(n).strip() in ADMIN_ROLE_NAMES for n in names):
+        return True
+    return str(params.get('roleId') or '').strip() == ADMIN_ROLE_ID
 
 # API 字段（camelCase）-> ORM 字段（snake_case）
 TEXT_FIELDS = {
@@ -118,11 +144,13 @@ def _parse_date(value):
         return False
 
 
-def item_to_dict(item, task_types=None):
+def item_to_dict(item, task_types=None, department_names=None):
     if item is None:
         return None
     task_types = task_types if task_types is not None else _task_type_map()
+    department_names = department_names if department_names is not None else repo.get_department_map()
     td = item.expected_date
+    owner_department = item.ownerDepartment or ''
     return {
         "id": item.id,
         "caijixuqiuId": item.caijixuqiuId,
@@ -142,6 +170,8 @@ def item_to_dict(item, task_types=None):
         "collectProcess": item.collect_process or '',
         "collectorCount": item.collector_count,
         "createdOn": _format_datetime(item.createdOn),
+        "ownerDepartment": owner_department,
+        "departmentName": department_names.get(owner_department, ''),
     }
 
 
@@ -284,10 +314,19 @@ def import_items():
 
 
 @bp.route('/list', methods=['GET', 'POST'])
+@parse_params
 def list_items():
+    """采集需求列表：管理员查全部，非管理员按 ownerDepartment = depId 过滤。"""
     try:
+        is_admin = _is_admin(request.params)
+        owner_department = str(request.params.get('ownerDepartment', '') or '').strip()
+        # 非管理员且缺少部门时禁止降级为全量查询，避免越权看到其他部门数据
+        if not is_admin and not owner_department:
+            return {"code": 0, "data": [], "message": ""}
         task_types = _task_type_map()
-        data = [item_to_dict(i, task_types) for i in repo.get_all()]
+        department_names = repo.get_department_map()
+        data = [item_to_dict(i, task_types, department_names) for i in repo.get_all(
+            is_admin=is_admin, owner_department=owner_department or None)]
         return {"code": 0, "data": data, "message": ""}
     except Exception as e:
         return {"code": 1, "data": None, "message": str(e)}

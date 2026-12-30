@@ -6,6 +6,7 @@ from pathlib import Path
 import configparser
 from app.extensions import db
 from app.views import bp_annotation
+from app.views import bp_annotation_version
 from app.views import bp_other
 from app.views import bp_monitor
 from app.views import bp_convert
@@ -13,6 +14,7 @@ from app.views import bp_pcanno
 from app.views import register_pcanno_static
 from app.views import bp_lowcode
 from app.schedule.job_scheduler import start_schedule
+from app.utils.caijiyuan1_sync import start_sync_listener
 from app.services.jobs import JobRegistry
 from app.views import bp_dict
 from app.views import bp_robot
@@ -151,8 +153,13 @@ def create_app(initdb=False):
 
     # 启动定时任务
     start_schedule(app)
+    # 采集人员从表 -> 主表「采集员1」保存事件驱动同步（走明道云保存接口，刷新页面缓存）
+    start_sync_listener(app)
 
     app.register_blueprint(bp_annotation)
+
+    # 标注版本（按数据 + 版本号整份 JSON 存取，乐观锁）
+    app.register_blueprint(bp_annotation_version)
     app.register_blueprint(bp_other)
     app.register_blueprint(bp_monitor)
     app.register_blueprint(bp_convert)

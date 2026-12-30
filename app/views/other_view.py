@@ -461,3 +461,15 @@ def incomplete_abort():
         return jsonify(abort_uploads(uploads))
     except Exception as e:
         return jsonify({'error': f'中止上传失败：{e}'}), 500
+
+
+@bp.route('/sync-caijiyuan1', methods=['POST'])
+def sync_caijiyuan1():
+    """同步「采集人员表 -> 主表采集员1」：传 parentId 只同步该任务，不传则全量同步。"""
+    from app.utils.caijiyuan1_sync import sync_one, sync_all
+    try:
+        data = request.get_json(silent=True) or {}
+        parent_id = str(data.get('parentId') or request.values.get('parentId') or '').strip()
+        return {'code': 0, 'data': sync_one(parent_id) if parent_id else sync_all(), 'message': ''}
+    except Exception as e:
+        return {'code': 1, 'data': None, 'message': str(e)}

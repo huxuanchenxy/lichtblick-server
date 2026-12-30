@@ -1,4 +1,5 @@
 from .annonation_repo import AnnonationRepo, AnnonationRepoNew
+from .annonation_version_repo import AnnonationVersionRepo
 from .other_repo import OtherRepo
 from .dict_repo import DictRepo
 from .datalist_repo import DataListRepo

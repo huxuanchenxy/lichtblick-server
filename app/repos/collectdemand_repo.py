@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import or_
+from sqlalchemy import text
 
 from app.extensions import db
 from app.models import Caijixuqiu
@@ -28,13 +29,12 @@ def _fill_system_fields(target, user_id=None, dep_id=None):
 class CollectDemandRepo:
     """采集需求表 t_caijixuqiu 数据访问层，删除为逻辑删除。"""
 
-    def get_all(self):
-        return (
-            db.session.query(Caijixuqiu)
-            .filter(Caijixuqiu.is_deleted == 0)
-            .order_by(Caijixuqiu.id.desc())
-            .all()
-        )
+    def get_all(self, is_admin=False, owner_department=None):
+        """采集需求列表：管理员查全部；非管理员按 ownerDepartment=depId 过滤。"""
+        query = db.session.query(Caijixuqiu).filter(Caijixuqiu.is_deleted == 0)
+        if not is_admin and owner_department:
+            query = query.filter(Caijixuqiu.ownerDepartment == owner_department)
+        return query.order_by(Caijixuqiu.id.desc()).all()
 
     def get_by_id(self, item_id):
         return (
@@ -119,3 +119,10 @@ class CollectDemandRepo:
     def delete(self, item_id, user_id=None):
         data = {'is_deleted': 1, 'modifiedBy': user_id or DEFAULT_USER_ID, 'modifiedOn': datetime.now()}
         return self.update(item_id, data, user_id=user_id)
+
+    def get_department_map(self):
+        """t_department.departmentId -> departmentName（部门 GUID 到部门名称映射）。"""
+        rows = db.session.execute(text(
+            "SELECT departmentId, departmentName FROM t_department WHERE isDeleted = 0"
+        )).fetchall()
+        return {r[0]: r[1] or '' for r in rows if r[0]}
