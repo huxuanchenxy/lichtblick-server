@@ -454,6 +454,29 @@ class DataListRepo:
             db.session.rollback()
             raise
 
+    def update_suolvetu_by_id(self, datalist_id, pictures):
+        """按 datalistId 回填首帧图片列表 c_suolvetu。
+
+        格式与 c_fileLocationMinio 一致：[{"name": "<文件名>.png", "url": "/picture/get/xxx.png"}]。
+        """
+        value = pictures if isinstance(pictures, str) else json.dumps(pictures or [], ensure_ascii=False)
+        sql = text("""
+            UPDATE `lowcode_copy`.`t_datalist`
+            SET c_suolvetu = :pictures, modifiedOn = :modifiedOn
+            WHERE datalistId = :datalistId AND isDeleted = 0
+        """)
+        try:
+            result = db.session.execute(sql, {
+                "pictures": value,
+                "modifiedOn": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "datalistId": datalist_id,
+            })
+            db.session.commit()
+            return result.rowcount
+        except Exception:
+            db.session.rollback()
+            raise
+
     def update_by_dept_name_project(self, owner_department, project, filename, updates):
         """按 isDeleted=0 + 部门 + 项目 + 文件名 更新 t_datalist，返回受影响行数。
 
