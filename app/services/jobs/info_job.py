@@ -101,6 +101,25 @@ def _frame_key(topic: str) -> str:
     return f"{name or 'frame'}.png"
 
 
+def _format_duration(seconds) -> str:
+    """时长秒数 -> 可读字符串（与 upload_tool.upload.format_duration 口径一致）。"""
+    sec = float(seconds or 0)
+    if sec <= 0:
+        return "0秒"
+    hours = int(sec // 3600)
+    minutes = int((sec % 3600) // 60)
+    remain = sec % 60
+    secs = int(remain)
+    ms = int((remain - secs) * 1000)
+    parts = []
+    if hours > 0:
+        parts.append(f"{hours}小时")
+    if minutes > 0:
+        parts.append(f"{minutes}分钟")
+    parts.append(f"{secs}.{ms:03d}秒" if ms > 0 else f"{secs}秒")
+    return " ".join(parts)
+
+
 def _upload_picture(key: str, png_bytes: bytes, log) -> dict:
     """POST multipart/form-data 上传首帧图片，返回接口 JSON 并打印到窗口日志。"""
     resp = requests.post(
@@ -258,19 +277,31 @@ class InfoJob(Job):
         except Exception as e:
             raise FatalError(f"解析 mcap 信息异常：{e}") from e
 
-        # 用 job 上的 mdDatalistId 把首帧图片列表回填到 t_datalist.c_suolvetu
+        # 用 job 上的 mdDatalistId 把首帧图片列表与时长回填到 t_datalist
         datalist_id = job.get("mdDatalistId")
         pictures = info.get("firstFrames") or []
-        if datalist_id and pictures:
+        updates = {}
+        if pictures:
+            updates["c_suolvetu"] = json.dumps(pictures, ensure_ascii=False)
+        size = info.get("size")
+        if size is not None:
+            updates["c_wenjiandaxiao"] = round(int(size) / 1024 / 1024, 2)
+        duration_sec = info.get("durationSec")
+        if duration_sec is not None:
+            duration_sec = round(float(duration_sec), 3)
+            updates["c_shujushichang"] = duration_sec
+            updates["c_wenjianshichang"] = _format_duration(duration_sec)
+        if datalist_id and updates:
             try:
                 from app.repos.datalist_repo import DataListRepo
-                affected = DataListRepo().update_suolvetu_by_id(datalist_id, pictures)
+                affected = DataListRepo().update_info_by_datalist_id(datalist_id, updates)
                 log.info(
-                    f"首帧图片回填 c_suolvetu：mdDatalistId={datalist_id} "
-                    f"图片数={len(pictures)} 影响行数={affected}"
+                    f"信息回填 t_datalist：mdDatalistId={datalist_id} "
+                    f"字段={list(updates.keys())} 图片数={len(pictures)} "
+                    f"大小={size}字节 时长={duration_sec}秒 影响行数={affected}"
                 )
             except Exception as e:
-                log.info(f"首帧图片回填 c_suolvetu 失败：{datalist_id} {type(e).__name__}: {e}")
+                log.info(f"信息回填 t_datalist 失败：{datalist_id} {type(e).__name__}: {e}")
         elif not pictures:
             log.info("无图像话题首帧，跳过 c_suolvetu 回填")
 

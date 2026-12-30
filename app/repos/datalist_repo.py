@@ -454,23 +454,33 @@ class DataListRepo:
             db.session.rollback()
             raise
 
-    def update_suolvetu_by_id(self, datalist_id, pictures):
-        """按 datalistId 回填首帧图片列表 c_suolvetu。
+    def update_info_by_datalist_id(self, datalist_id, updates):
+        """按 datalistId 回填 info 任务结果（缩略图、时长等），返回受影响行数。
 
-        格式与 c_fileLocationMinio 一致：[{"name": "<文件名>.png", "url": "/picture/get/xxx.png"}]。
+        仅允许 c_suolvetu（[{"name","url"}] JSON 数组）、c_wenjiandaxiao（MB）、
+        c_shujushichang（秒数）、c_wenjianshichang（可读时长字符串）；
+        dict/list 自动序列化，自动刷新 modifiedOn。
+        注意：大小/时长字段不在 UPDATABLE_FIELDS（上传接口白名单）里，这里单独放行。
         """
-        value = pictures if isinstance(pictures, str) else json.dumps(pictures or [], ensure_ascii=False)
-        sql = text("""
+        allowed = ("c_suolvetu", "c_wenjiandaxiao", "c_shujushichang", "c_wenjianshichang")
+        payload = {}
+        for key, value in (updates or {}).items():
+            if key in allowed and value is not None:
+                payload[key] = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value
+        if not payload:
+            return 0
+
+        set_clause = ", ".join(f"`{f}` = :{f}" for f in payload) + ", `modifiedOn` = :modifiedOn"
+        sql = text(f"""
             UPDATE `lowcode_copy`.`t_datalist`
-            SET c_suolvetu = :pictures, modifiedOn = :modifiedOn
+            SET {set_clause}
             WHERE datalistId = :datalistId AND isDeleted = 0
         """)
+        params = dict(payload)
+        params["modifiedOn"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        params["datalistId"] = datalist_id
         try:
-            result = db.session.execute(sql, {
-                "pictures": value,
-                "modifiedOn": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "datalistId": datalist_id,
-            })
+            result = db.session.execute(sql, params)
             db.session.commit()
             return result.rowcount
         except Exception:
